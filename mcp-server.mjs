@@ -586,7 +586,23 @@ async function executeTool(name, args) {
         }
       }
 
-      // Step 2: daemon-reload + restart chat & proxy
+      // Step 2: request a graceful chat-server self-restart so running sessions are
+      // snapshotted before systemd brings the process back.
+      try {
+        const restartRes = await apiRequest('POST', '/api/restart', {
+          session_id: triggerId || null,
+          mode: 'immediate',
+        });
+        if (restartRes.status === 200) {
+          log.push('✓ Requested graceful chat-server restart via API');
+        } else {
+          log.push(`⚠ Graceful restart request returned ${restartRes.status}: ${JSON.stringify(restartRes.data)}`);
+        }
+      } catch (e) {
+        log.push(`⚠ Graceful restart request failed: ${e.message}`);
+      }
+
+      // Step 3: daemon-reload + restart proxy (chat service self-restarts via Restart=always)
       try {
         execSync(`${XDG} systemctl --user daemon-reload`, { timeout: 10000 });
         log.push('✓ daemon-reload complete');
@@ -595,13 +611,13 @@ async function executeTool(name, args) {
       }
 
       try {
-        execSync(`${XDG} systemctl --user restart remotelab-chat.service remotelab-proxy.service`, { timeout: 30000 });
-        log.push('✓ Restarted remotelab-chat + remotelab-proxy');
+        execSync(`${XDG} systemctl --user restart remotelab-proxy.service`, { timeout: 30000 });
+        log.push('✓ Restarted remotelab-proxy');
       } catch (e) {
-        log.push(`⚠ Restart failed: ${e.message}`);
+        log.push(`⚠ Proxy restart failed: ${e.message}`);
       }
 
-      // Step 3: Wait for chat-server to come back (poll up to 30s)
+      // Step 4: Wait for chat-server to come back (poll up to 30s)
       let serverUp = false;
       for (let i = 0; i < 15; i++) {
         await new Promise(r => setTimeout(r, 2000));
@@ -612,7 +628,7 @@ async function executeTool(name, args) {
       }
       log.push(serverUp ? '✓ Chat-server is back online' : '✗ Chat-server did not recover within 30s');
 
-      // Step 4: Check tunnel, start if needed
+      // Step 5: Check tunnel, start if needed
       try {
         const tunnelStatus = execSync(`${XDG} systemctl --user is-active remotelab-tunnel.service`, { timeout: 5000 }).toString().trim();
         if (tunnelStatus === 'active') {

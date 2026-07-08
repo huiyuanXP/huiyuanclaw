@@ -21,6 +21,7 @@ import { getSidebarState, callHaiku } from './summarizer.mjs';
 import { listReports, getReport, getReportHtml, createReport, markAsRead, deleteReport } from './reports.mjs';
 import { getModelsForTool } from './models.mjs';
 import { initTaskManager, createTask, getTask, listTasks, updateTask, deleteTask } from './task-manager.mjs';
+import { getTtsStatus, synthesizeSpeech } from './tts.mjs';
 import { readBody, readBodyBinary } from '../lib/utils.mjs';
 import {
   getClientIp, isRateLimited, recordFailedAttempt, clearFailedAttempts,
@@ -69,6 +70,27 @@ function mergePatch(base, patch) {
     }
   }
   return result;
+}
+
+function listRegisteredWorkspaceFolders() {
+  const settings = loadRuntimeSettings();
+  const folders = [];
+  const seen = new Set();
+  const add = (folder) => {
+    if (typeof folder !== 'string') return;
+    const normalized = folder.trim();
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    folders.push(normalized);
+  };
+
+  if (Array.isArray(settings.folderOrder) && settings.folderOrder.length > 0) {
+    settings.folderOrder.forEach(add);
+  } else if (settings.collapsedFolders && typeof settings.collapsedFolders === 'object') {
+    Object.keys(settings.collapsedFolders).forEach(add);
+  }
+
+  return folders;
 }
 
 function deleteFolderUiState(folder) {
@@ -602,6 +624,45 @@ export async function handleRequest(req, res) {
 
   // ---- API endpoints ----
 
+  if (pathname === '/api/tts/status' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(getTtsStatus()));
+    return;
+  }
+
+  if (pathname === '/api/tts/speak' && req.method === 'POST') {
+    let body;
+    try { body = await readBody(req, 8192); } catch (err) {
+      if (err.code === 'BODY_TOO_LARGE') {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Request body too large' }));
+        return;
+      }
+      throw err;
+    }
+    try {
+      const payload = JSON.parse(body || '{}');
+      const audio = await synthesizeSpeech(payload.text);
+      res.writeHead(200, {
+        'Content-Type': audio.contentType,
+        'Content-Length': String(audio.size),
+        'Cache-Control': 'private, max-age=86400',
+        'X-RemoteLab-TTS-Provider': audio.provider,
+        'X-RemoteLab-TTS-Voice': audio.voice,
+      });
+      audio.stream.pipe(res);
+      audio.stream.on('error', (err) => {
+        console.error(`[router] TTS stream error: ${err.message}`);
+      });
+    } catch (err) {
+      const statusCode = Number.isInteger(err.statusCode) ? err.statusCode : 500;
+      console.warn(`[router] TTS failed: ${err.message}`);
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
+
   if (pathname === '/api/sessions' && req.method === 'GET') {
     const sessionList = listSessions().filter(s => !s.hidden);
     const folderFilter = parsedUrl.query.folder;
@@ -897,11 +958,28 @@ export async function handleRequest(req, res) {
       if (!folderMap.has(s.folder)) folderMap.set(s.folder, []);
       folderMap.get(s.folder).push(s);
     }
+
+    const registeredFolders = listRegisteredWorkspaceFolders();
+    for (const folder of registeredFolders) {
+      if (!folderMap.has(folder)) folderMap.set(folder, []);
+    }
+
+    const orderIndex = new Map(registeredFolders.map((folder, index) => [folder, index]));
     const folders = Array.from(folderMap.entries()).map(([folder, sess]) => ({
       folder,
       sessionCount: sess.length,
+      activeCount: sess.filter(s => s.status === 'running').length,
+      registered: orderIndex.has(folder),
+      exists: existsSync(folder) && statSync(folder).isDirectory(),
       sessions: sess.map(s => ({ id: s.id, name: s.name, tool: s.tool, status: s.status, created: s.created })),
-    }));
+    })).sort((a, b) => {
+      const idxA = orderIndex.has(a.folder) ? orderIndex.get(a.folder) : Number.POSITIVE_INFINITY;
+      const idxB = orderIndex.has(b.folder) ? orderIndex.get(b.folder) : Number.POSITIVE_INFINITY;
+      if (idxA !== idxB) return idxA - idxB;
+      const earliestA = a.sessions.reduce((min, s) => s.created && s.created < min ? s.created : min, 'z');
+      const earliestB = b.sessions.reduce((min, s) => s.created && s.created < min ? s.created : min, 'z');
+      return earliestA.localeCompare(earliestB);
+    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ folders }));
     return;

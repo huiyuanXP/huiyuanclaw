@@ -68,6 +68,13 @@ export function createCodexAdapter({ prompt } = {}) {
             events.push(usageEvent(
               obj.usage.input_tokens || 0,
               obj.usage.output_tokens || 0,
+              0,
+              obj.usage.cached_input_tokens || 0,
+              {
+                source: 'codex',
+                reasoningOutputTokens: obj.usage.reasoning_output_tokens || 0,
+                rawUsage: obj.usage,
+              },
             ));
           }
           events.push(statusEvent('completed'));
@@ -189,6 +196,33 @@ const CODEX_SYSTEM_PREFIX =
   'Do NOT stop after planning — execute every step (file creation, edits, commands) before finishing. ' +
   'Never say "I will do X next" and then end your turn without actually doing X.\n\n';
 
+function parsePositiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const CODEX_MODEL_CONTEXT_WINDOW = parsePositiveIntEnv('REMOTELAB_CODEX_MODEL_CONTEXT_WINDOW', 1047576);
+const CODEX_AUTO_COMPACT_RESERVE_TOKENS = parsePositiveIntEnv(
+  'REMOTELAB_CODEX_AUTO_COMPACT_RESERVE_TOKENS',
+  parsePositiveIntEnv('REMOTELAB_CODEX_AUTO_COMPACT_TOKEN_LIMIT', 105197),
+);
+const CODEX_AUTO_COMPACT_TRIGGER_TOKENS = parsePositiveIntEnv(
+  'REMOTELAB_CODEX_AUTO_COMPACT_TRIGGER_TOKENS',
+  Math.max(1, CODEX_MODEL_CONTEXT_WINDOW - CODEX_AUTO_COMPACT_RESERVE_TOKENS),
+);
+const CODEX_AGENT_MAX_THREADS = parsePositiveIntEnv('REMOTELAB_CODEX_AGENT_MAX_THREADS', 4);
+const CODEX_WEB_SEARCH = process.env.REMOTELAB_CODEX_WEB_SEARCH || 'live';
+
+function pushCodexConfigOverrides(args) {
+  args.push('-c', `model_context_window=${CODEX_MODEL_CONTEXT_WINDOW}`);
+  args.push('-c', `model_auto_compact_token_limit=${CODEX_AUTO_COMPACT_TRIGGER_TOKENS}`);
+  args.push('-c', `web_search="${CODEX_WEB_SEARCH}"`);
+  args.push('-c', 'features.multi_agent=true');
+  args.push('-c', `agents.max_threads=${CODEX_AGENT_MAX_THREADS}`);
+}
+
 /**
  * Build args for spawning Codex exec.
  */
@@ -197,6 +231,7 @@ export function buildCodexArgs(prompt, options = {}) {
 
   args.push('--json');
   args.push('--dangerously-bypass-approvals-and-sandbox');
+  pushCodexConfigOverrides(args);
 
   if (options.model) {
     args.push('--model', options.model);

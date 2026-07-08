@@ -235,6 +235,11 @@ function codexTurnLooksIncomplete(lastAgentMessage, hadFileChanges, hadCommands)
   return CODEX_UNFINISHED_PATTERNS.some(p => p.test(lastAgentMessage));
 }
 
+function looksContextLimitText(text = '') {
+  return /(context[_ -]?length[_ -]?exceeded|context length reached|context window (?:full|reached|exceeded)|maximum context length|too many tokens|maximum tokens|input is too long|exceed(?:ed|s)? (?:the )?(?:model )?(?:maximum )?context length)/i
+    .test(String(text || ''));
+}
+
 export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {}) {
   const command = getToolCommand(toolId);
   const isClaudeFamily = ['claude'].includes(toolId);
@@ -397,6 +402,9 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
       if (text) {
         const elapsed = ((Date.now() - spawnStart) / 1000).toFixed(1);
         console.log(`${TAG} [stderr +${elapsed}s] ${text.slice(0, 500)}`);
+        if (isCodexFamily && looksContextLimitText(text)) {
+          onEvent(statusEvent(`error: ${text.slice(0, 500)}`));
+        }
       }
     });
 

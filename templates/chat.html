@@ -931,6 +931,132 @@ body {
 .msg-assistant .message-toolbar {
   justify-content: flex-start;
 }
+.tts-segment {
+  border-radius: 4px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.msg-assistant.tts-reading-active .tts-segment {
+  cursor: pointer;
+}
+.msg-assistant.tts-reading-active .tts-segment:hover {
+  background: var(--bg-tertiary);
+}
+.touch-device .msg-assistant.tts-reading-active .tts-segment {
+  box-shadow: inset 3px 0 0 var(--border-strong);
+  padding-left: 3px;
+}
+.tts-segment.reading-current {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--warning) 75%, transparent);
+}
+.tts-segment.reading-done {
+  color: var(--text-secondary);
+}
+.tts-player {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 auto;
+  width: min(var(--content-max), calc(100% - 24px));
+  padding: 9px 12px calc(9px + var(--safe-bottom));
+  border: 1px solid var(--border);
+  border-radius: 8px 8px 0 0;
+  background: var(--bg);
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
+  z-index: 12;
+}
+.tts-player.hidden {
+  display: none;
+}
+.tts-player-main {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 5px;
+}
+.tts-player-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tts-player-meta {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.tts-player-btn,
+.tts-player-link,
+.tts-speed-select {
+  min-height: 34px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12px;
+}
+.tts-player-btn {
+  min-width: 54px;
+  padding: 0 10px;
+  cursor: pointer;
+}
+.tts-player-link {
+  padding: 0 9px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.tts-speed-select {
+  padding: 0 6px;
+}
+.tts-progress {
+  width: 100%;
+  accent-color: var(--text);
+}
+.tts-current-text {
+  min-height: 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .tts-player {
+    width: 100%;
+    border-left: none;
+    border-right: none;
+    border-radius: 0;
+    padding: 8px 10px calc(8px + var(--safe-bottom));
+    gap: 8px;
+  }
+  .tts-player-btn,
+  .tts-player-link,
+  .tts-speed-select {
+    min-height: 44px;
+  }
+  .tts-player-btn {
+    min-width: 50px;
+    padding: 0 8px;
+  }
+  .tts-player-link {
+    display: none;
+  }
+  .tts-current-text {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+}
 
 /* Markdown rendered content */
 .md-content { white-space: normal; }
@@ -2601,6 +2727,20 @@ body {
           <h2>RemoteLab</h2>
           <p>Select or create a session from the sidebar, then start chatting with your AI coding tool.</p>
         </div>
+      </div>
+    </div>
+
+    <div class="tts-player hidden" id="ttsPlayer" aria-live="polite">
+      <button class="tts-player-btn" id="ttsPlayPause" type="button" title="Play or pause">Play</button>
+      <div class="tts-player-main">
+        <div class="tts-player-top">
+          <span class="tts-player-meta" id="ttsMeta">第 0 / 0 句 · 1x</span>
+          <button class="tts-player-link" id="ttsFollow" type="button">回到当前</button>
+          <select class="tts-speed-select" id="ttsSpeed" title="Playback speed"></select>
+          <button class="tts-player-btn tts-stop-btn" id="ttsStop" type="button" title="Stop">Stop</button>
+        </div>
+        <input class="tts-progress" id="ttsProgress" type="range" min="0" max="1000" value="0" step="1" aria-label="TTS progress">
+        <div class="tts-current-text" id="ttsCurrentText"></div>
       </div>
     </div>
 

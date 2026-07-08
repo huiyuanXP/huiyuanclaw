@@ -42,7 +42,7 @@
     });
   }
 
-  function createMessageToolbar(copyTextValue) {
+  function createMessageToolbar(copyTextValue, options = {}) {
     const toolbar = document.createElement("div");
     toolbar.className = "message-toolbar";
 
@@ -70,6 +70,17 @@
     }
 
     toolbar.appendChild(copyBtn);
+    if (options.ttsContext?.segments?.length) {
+      const readBtn = document.createElement("button");
+      readBtn.type = "button";
+      readBtn.className = "message-toolbar-btn";
+      readBtn.textContent = "朗读";
+      readBtn.title = "从开头朗读这条回复";
+      readBtn.addEventListener("click", () => {
+        startTtsFromSegments(options.ttsContext, 0);
+      });
+      toolbar.appendChild(readBtn);
+    }
     return toolbar;
   }
 
@@ -96,6 +107,14 @@
   const messagesEl = document.getElementById("messages");
   const messagesInner = document.getElementById("messagesInner");
   const emptyState = document.getElementById("emptyState");
+  const ttsPlayer = document.getElementById("ttsPlayer");
+  const ttsPlayPause = document.getElementById("ttsPlayPause");
+  const ttsStop = document.getElementById("ttsStop");
+  const ttsSpeed = document.getElementById("ttsSpeed");
+  const ttsFollow = document.getElementById("ttsFollow");
+  const ttsProgress = document.getElementById("ttsProgress");
+  const ttsMeta = document.getElementById("ttsMeta");
+  const ttsCurrentText = document.getElementById("ttsCurrentText");
   const msgInput = document.getElementById("msgInput");
   const sendBtn = document.getElementById("sendBtn");
   const headerTitle = document.getElementById("headerTitle");
@@ -146,6 +165,23 @@
   let sessionLastMessage = {}; // sessionId -> last sent message text
   let pendingClearedBanner = false; // show cleared banner on next history load
   let sessionLabels = []; // loaded from /api/session-labels
+
+  const ttsAudio = new Audio();
+  const ttsState = {
+    active: false,
+    playing: false,
+    messageId: null,
+    messageEl: null,
+    segments: [],
+    index: 0,
+    objectUrl: null,
+    abortController: null,
+    cache: new Map(),
+    pending: new Map(),
+    autoFollow: true,
+    programmaticScroll: false,
+    speed: Number(localStorage.getItem("ttsSpeed") || "1") || 1,
+  };
 
   let selectedTool = localStorage.getItem("selectedTool") || null;
   let selectedModel = localStorage.getItem("selectedModel") || "";
@@ -236,6 +272,297 @@
       n.close();
     };
   }
+
+  // ---- Text to speech ----
+  const TTS_BLOCK_SELECTOR = "a, code, pre, button, input, textarea, select, .code-copy-btn, .message-toolbar";
+  const TTS_SPEEDS = ["0.75", "1", "1.25", "1.5", "2", "3", "4"];
+
+  function isTtsBlockedNode(node) {
+    const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    return !!el?.closest(TTS_BLOCK_SELECTOR);
+  }
+
+  function splitReadableText(text) {
+    const parts = [];
+    const re = /[^。！？!?；;\n]+[。！？!?；;]?[\s\n]*/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const part = match[0];
+      if (part.trim()) parts.push(part);
+    }
+    if (parts.length === 0 && text.trim()) parts.push(text);
+    return parts;
+  }
+
+  function decorateReadableContent(container, messageId) {
+    const segments = [];
+    const textNodes = [];
+    const walker = document.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          if (isTtsBlockedNode(node)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      },
+    );
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+    for (const node of textNodes) {
+      const parts = splitReadableText(node.nodeValue);
+      if (parts.length === 0) continue;
+      const fragment = document.createDocumentFragment();
+      for (const part of parts) {
+        if (!part.trim()) {
+          fragment.appendChild(document.createTextNode(part));
+          continue;
+        }
+        const index = segments.length;
+        const span = document.createElement("span");
+        span.className = "tts-segment";
+        span.dataset.ttsMessageId = messageId;
+        span.dataset.ttsIndex = String(index);
+        span.textContent = part;
+        span.addEventListener("click", (event) => {
+          if (!ttsState.active || ttsState.messageId !== messageId) return;
+          event.preventDefault();
+          jumpToTtsSegment(index, { autoFollow: true });
+        });
+        fragment.appendChild(span);
+        segments.push({ id: `${messageId}-${index}`, index, text: part.trim(), el: span });
+      }
+      node.parentNode?.replaceChild(fragment, node);
+    }
+    return segments;
+  }
+
+  function ttsTextSnippet(text, max = 90) {
+    const normalized = String(text || "").replace(/\s+/g, " ").trim();
+    return normalized.length > max ? `${normalized.slice(0, max)}...` : normalized;
+  }
+
+  function setTtsStatus(text) {
+    if (ttsCurrentText) ttsCurrentText.textContent = text || "";
+  }
+
+  function setTtsActiveMessage(messageEl, active) {
+    document.querySelectorAll(".msg-assistant.tts-reading-active").forEach(el => {
+      if (el !== messageEl) el.classList.remove("tts-reading-active");
+    });
+    if (messageEl) messageEl.classList.toggle("tts-reading-active", !!active);
+  }
+
+  function updateTtsPlayer() {
+    if (!ttsPlayer || !ttsMeta || !ttsProgress) return;
+    if (!ttsState.active || ttsState.segments.length === 0) {
+      ttsPlayer.classList.add("hidden");
+      return;
+    }
+    ttsPlayer.classList.remove("hidden");
+    const total = ttsState.segments.length;
+    const current = ttsState.segments[ttsState.index];
+    ttsMeta.textContent = `第 ${ttsState.index + 1} / ${total} 句 · ${ttsState.speed}x`;
+    if (ttsPlayPause) ttsPlayPause.textContent = ttsState.playing ? "Pause" : "Play";
+    if (ttsSpeed) ttsSpeed.value = String(ttsState.speed);
+    const duration = Number.isFinite(ttsAudio.duration) && ttsAudio.duration > 0 ? ttsAudio.duration : 0;
+    const localProgress = duration ? Math.min(Math.max(ttsAudio.currentTime / duration, 0), 1) : 0;
+    const globalProgress = total <= 0 ? 0 : ((ttsState.index + localProgress) / total) * 1000;
+    ttsProgress.value = String(Math.min(1000, Math.max(0, Math.round(globalProgress))));
+    setTtsStatus(current ? `正在读：${ttsTextSnippet(current.text, 120)}` : "");
+  }
+
+  function highlightTtsSegment() {
+    const current = ttsState.segments[ttsState.index];
+    for (const segment of ttsState.segments) {
+      segment.el.classList.toggle("reading-current", segment.index === ttsState.index);
+      segment.el.classList.toggle("reading-done", segment.index < ttsState.index);
+    }
+    if (current && ttsState.autoFollow) {
+      ttsState.programmaticScroll = true;
+      current.el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setTimeout(() => { ttsState.programmaticScroll = false; }, 500);
+    }
+    updateTtsPlayer();
+  }
+
+  function stopTtsPlayback({ keepPlayer = false } = {}) {
+    if (ttsState.abortController) {
+      ttsState.abortController.abort();
+      ttsState.abortController = null;
+    }
+    ttsAudio.pause();
+    ttsAudio.removeAttribute("src");
+    if (ttsState.objectUrl) {
+      URL.revokeObjectURL(ttsState.objectUrl);
+      ttsState.objectUrl = null;
+    }
+    if (!keepPlayer) {
+      for (const segment of ttsState.segments) {
+        segment.el.classList.remove("reading-current", "reading-done");
+      }
+      setTtsActiveMessage(ttsState.messageEl, false);
+      ttsState.active = false;
+      ttsState.playing = false;
+      ttsState.messageId = null;
+      ttsState.messageEl = null;
+      ttsState.segments = [];
+      ttsState.index = 0;
+      updateTtsPlayer();
+    }
+  }
+
+  async function fetchTtsBlob(segment) {
+    if (!segment?.text) throw new Error("Empty TTS segment");
+    if (ttsState.cache.has(segment.id)) return ttsState.cache.get(segment.id);
+    if (ttsState.pending.has(segment.id)) return ttsState.pending.get(segment.id);
+    const promise = fetch("/api/tts/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: segment.text }),
+    }).then(async (res) => {
+      if (!res.ok) {
+        let msg = `${res.status} ${res.statusText}`;
+        try {
+          const data = await res.json();
+          if (data?.error) msg = data.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      return res.blob();
+    }).then((blob) => {
+      ttsState.cache.set(segment.id, blob);
+      return blob;
+    }).finally(() => {
+      ttsState.pending.delete(segment.id);
+    });
+    ttsState.pending.set(segment.id, promise);
+    return promise;
+  }
+
+  function prefetchTtsSegments(startIndex) {
+    for (let i = startIndex; i < Math.min(ttsState.segments.length, startIndex + 3); i++) {
+      fetchTtsBlob(ttsState.segments[i]).catch((err) => {
+        console.warn("TTS prefetch failed:", err.message);
+      });
+    }
+  }
+
+  async function playCurrentTtsSegment() {
+    const segment = ttsState.segments[ttsState.index];
+    if (!segment) return;
+    highlightTtsSegment();
+    setTtsStatus(`生成语音：${ttsTextSnippet(segment.text, 100)}`);
+    let controller = null;
+    try {
+      controller = new AbortController();
+      ttsState.abortController = controller;
+      const blob = await fetchTtsBlob(segment);
+      if (controller.signal.aborted || !ttsState.active || ttsState.segments[ttsState.index]?.id !== segment.id) return;
+      if (ttsState.objectUrl) URL.revokeObjectURL(ttsState.objectUrl);
+      ttsState.objectUrl = URL.createObjectURL(blob);
+      ttsAudio.src = ttsState.objectUrl;
+      ttsAudio.playbackRate = ttsState.speed;
+      ttsState.playing = true;
+      updateTtsPlayer();
+      await ttsAudio.play();
+      prefetchTtsSegments(ttsState.index + 1);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      console.error("TTS playback failed:", err);
+      ttsState.playing = false;
+      updateTtsPlayer();
+      setTtsStatus(`朗读失败：${err.message}`);
+    } finally {
+      if (controller && ttsState.abortController === controller) ttsState.abortController = null;
+    }
+  }
+
+  function jumpToTtsSegment(index, { autoFollow = false } = {}) {
+    if (!ttsState.active || ttsState.segments.length === 0) return;
+    const bounded = Math.min(Math.max(index, 0), ttsState.segments.length - 1);
+    ttsState.index = bounded;
+    ttsState.autoFollow = autoFollow || ttsState.autoFollow;
+    stopTtsPlayback({ keepPlayer: true });
+    ttsState.active = true;
+    ttsState.playing = true;
+    setTtsActiveMessage(ttsState.messageEl, true);
+    playCurrentTtsSegment();
+  }
+
+  function startTtsFromSegments(context, startIndex = 0) {
+    if (!context?.segments?.length) return;
+    stopTtsPlayback();
+    ttsState.active = true;
+    ttsState.playing = true;
+    ttsState.messageId = context.messageId;
+    ttsState.messageEl = context.messageEl;
+    ttsState.segments = context.segments;
+    ttsState.index = Math.min(Math.max(startIndex, 0), context.segments.length - 1);
+    ttsState.autoFollow = true;
+    setTtsActiveMessage(context.messageEl, true);
+    playCurrentTtsSegment();
+  }
+
+  function seekTtsProgress(value) {
+    if (!ttsState.active || ttsState.segments.length === 0) return;
+    const pct = Math.min(Math.max(Number(value) || 0, 0), 1000) / 1000;
+    const index = Math.min(ttsState.segments.length - 1, Math.floor(pct * ttsState.segments.length));
+    jumpToTtsSegment(index, { autoFollow: true });
+  }
+
+  function initTtsControls() {
+    if (!ttsPlayer) return;
+    if (ttsSpeed) {
+      ttsSpeed.innerHTML = TTS_SPEEDS.map(speed => `<option value="${speed}">${speed}x</option>`).join("");
+      ttsSpeed.value = String(ttsState.speed);
+      ttsSpeed.addEventListener("change", () => {
+        ttsState.speed = Number(ttsSpeed.value) || 1;
+        localStorage.setItem("ttsSpeed", String(ttsState.speed));
+        ttsAudio.playbackRate = ttsState.speed;
+        updateTtsPlayer();
+      });
+    }
+    ttsPlayPause?.addEventListener("click", async () => {
+      if (!ttsState.active) return;
+      if (ttsAudio.paused) {
+        ttsState.playing = true;
+        ttsAudio.playbackRate = ttsState.speed;
+        await ttsAudio.play().catch((err) => setTtsStatus(`朗读失败：${err.message}`));
+      } else {
+        ttsState.playing = false;
+        ttsAudio.pause();
+      }
+      updateTtsPlayer();
+    });
+    ttsStop?.addEventListener("click", () => stopTtsPlayback());
+    ttsFollow?.addEventListener("click", () => {
+      ttsState.autoFollow = true;
+      highlightTtsSegment();
+    });
+    ttsProgress?.addEventListener("change", () => seekTtsProgress(ttsProgress.value));
+    ttsProgress?.addEventListener("pointerup", () => seekTtsProgress(ttsProgress.value));
+    ttsAudio.addEventListener("timeupdate", updateTtsPlayer);
+    ttsAudio.addEventListener("loadedmetadata", updateTtsPlayer);
+    ttsAudio.addEventListener("ended", () => {
+      if (!ttsState.active) return;
+      if (ttsState.index + 1 < ttsState.segments.length) {
+        jumpToTtsSegment(ttsState.index + 1);
+      } else {
+        ttsState.playing = false;
+        setTtsStatus("朗读完成");
+        updateTtsPlayer();
+      }
+    });
+    messagesEl?.addEventListener("scroll", () => {
+      if (ttsState.active && !ttsState.programmaticScroll) {
+        ttsState.autoFollow = false;
+      }
+    }, { passive: true });
+  }
+
+  initTtsControls();
 
   // ---- Theme ----
   function isDarkByTime() {
@@ -1194,6 +1521,7 @@
     } else {
       const div = document.createElement("div");
       div.className = "msg-assistant md-content";
+      const messageId = evt.id || `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const messageAttachments = Array.isArray(evt.attachments) && evt.attachments.length > 0
         ? evt.attachments
         : evt.images || [];
@@ -1206,13 +1534,21 @@
         }
         div.appendChild(attachmentWrap);
       }
+      let ttsSegments = [];
       if (evt.content) {
         const contentWrap = document.createElement("div");
         contentWrap.innerHTML = marked.parse(evt.content);
         addCopyButtons(contentWrap);
+        ttsSegments = decorateReadableContent(contentWrap, messageId);
         div.appendChild(contentWrap);
       }
-      div.appendChild(createMessageToolbar(messageText));
+      div.appendChild(createMessageToolbar(messageText, {
+        ttsContext: {
+          messageId,
+          messageEl: div,
+          segments: ttsSegments,
+        },
+      }));
       messagesInner.appendChild(div);
     }
   }
@@ -1843,14 +2179,16 @@
           scheduleOverrides: { ...(automationOverrides.scheduleOverrides || {}), ...(data.automationOverrides.scheduleOverrides || {}) },
         };
       }
-      if (data.folderOrder) {
+      if (Array.isArray(data.folderOrder)) {
         folderOrderList = data.folderOrder;
         localStorage.setItem("folderOrder", JSON.stringify(folderOrderList));
       }
-      if (data.collapsedFolders) {
+      if (data.collapsedFolders && typeof data.collapsedFolders === "object") {
         collapsedFolders = data.collapsedFolders;
         localStorage.setItem("collapsedFolders", JSON.stringify(collapsedFolders));
       }
+      rebuildKnownFolders();
+      renderSessionList();
     } catch {}
   }
 
@@ -2391,6 +2729,7 @@
   // ---- Session list ----
   // Persisted folder order for drag-to-reorder
   let folderOrderList = JSON.parse(localStorage.getItem("folderOrder") || "[]");
+  if (!Array.isArray(folderOrderList)) folderOrderList = [];
 
   function saveFolderOrder(order) {
     folderOrderList = order;
@@ -2416,6 +2755,9 @@
 
   function rebuildKnownFolders() {
     knownFolders = new Set();
+    for (const folder of folderOrderList) {
+      if (folder) knownFolders.add(folder);
+    }
     for (const s of sessions) knownFolders.add(s.folder || "?");
     for (const s of archivedSessions) knownFolders.add(s.folder || "?");
   }

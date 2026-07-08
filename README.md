@@ -388,8 +388,16 @@ remotelab --help               Show help
 | `LISTEN_PORT` | `7681` | Auth proxy port |
 | `SESSION_EXPIRY` | `86400000` | Cookie lifetime in ms (24h) |
 | `SECURE_COOKIES` | `1` | Set `0` for localhost without HTTPS |
-| `AUTO_COMPACT_THRESHOLD` | `0.80` | Context auto-compress at this % of window |
-| `CONTEXT_WINDOW_SIZE` | `200000` | Token window size |
+| `REMOTELAB_AUTO_COMPACT` | `1` | Set `0` to disable RemoteLab continuation-session compaction |
+| `REMOTELAB_AUTO_COMPACT_CONTEXT_WINDOW` | `1047576` | RemoteLab context window used to derive the app-layer compact trigger |
+| `REMOTELAB_AUTO_COMPACT_RESERVE_TOKENS` | `105197` | Tokens reserved for the compacting turn |
+| `REMOTELAB_AUTO_COMPACT_TRIGGER_TOKENS` | `942379` | RemoteLab app-layer compact trigger for non-Codex tools: context window minus reserved tokens |
+| `REMOTELAB_AUTO_COMPACT_TOTAL_TOKEN_LIMIT` | `942379` | RemoteLab auto-compact trigger based on input + output tokens for non-Codex tools |
+| `REMOTELAB_CODEX_MODEL_CONTEXT_WINDOW` | `1047576` | Codex CLI `model_context_window` override for GPT-5.4/5.5 runs |
+| `REMOTELAB_CODEX_AUTO_COMPACT_RESERVE_TOKENS` | `105197` | Tokens reserved when deriving the Codex native compact trigger |
+| `REMOTELAB_CODEX_AUTO_COMPACT_TRIGGER_TOKENS` | `942379` | Codex CLI native `model_auto_compact_token_limit` override actually passed to Codex |
+| `REMOTELAB_CODEX_WEB_SEARCH` | `live` | Codex CLI web search mode |
+| `REMOTELAB_CODEX_AGENT_MAX_THREADS` | `4` | Codex subagent concurrent thread cap |
 
 ## Security
 

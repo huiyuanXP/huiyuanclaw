@@ -4,11 +4,44 @@ import { basename, dirname, join, resolve } from 'path';
 import { homedir } from 'os';
 import { CHAT_SESSIONS_FILE, CHAT_IMAGES_DIR, INTERRUPTED_SESSIONS_FILE, SESSION_LABELS_FILE } from '../lib/config.mjs';
 import { spawnTool } from './process-runner.mjs';
-import { loadHistory, appendEvent } from './history.mjs';
+import { loadHistory, saveHistory, appendEvent } from './history.mjs';
 import { messageEvent, statusEvent, compactEvent, restartInterruptEvent, restartResumeEvent, systemNotificationEvent } from './normalizer.mjs';
 import { triggerSummary, removeSidebarEntry, generateCompactSummary, generateAutoTitle, callHaiku } from './summarizer.mjs';
 
 const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+
+function isDisabledEnvValue(value) {
+  return ['0', 'false', 'off', 'no'].includes(String(value || '').trim().toLowerCase());
+}
+
+function parsePositiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const AUTO_COMPACT_ENABLED = !isDisabledEnvValue(process.env.REMOTELAB_AUTO_COMPACT ?? '1');
+const AUTO_COMPACT_CONTEXT_WINDOW = parsePositiveIntEnv(
+  'REMOTELAB_AUTO_COMPACT_CONTEXT_WINDOW',
+  parsePositiveIntEnv('REMOTELAB_CODEX_MODEL_CONTEXT_WINDOW', 1047576),
+);
+const AUTO_COMPACT_RESERVE_TOKENS = parsePositiveIntEnv(
+  'REMOTELAB_AUTO_COMPACT_RESERVE_TOKENS',
+  parsePositiveIntEnv('REMOTELAB_AUTO_COMPACT_TOKEN_LIMIT', 105197),
+);
+const AUTO_COMPACT_TRIGGER_TOKENS = parsePositiveIntEnv(
+  'REMOTELAB_AUTO_COMPACT_TRIGGER_TOKENS',
+  Math.max(1, AUTO_COMPACT_CONTEXT_WINDOW - AUTO_COMPACT_RESERVE_TOKENS),
+);
+const AUTO_COMPACT_TOTAL_TOKEN_LIMIT = parsePositiveIntEnv(
+  'REMOTELAB_AUTO_COMPACT_TOTAL_TOKEN_LIMIT',
+  parsePositiveIntEnv('REMOTELAB_AUTO_COMPACT_TOTAL_TOKENS', AUTO_COMPACT_TRIGGER_TOKENS),
+);
+
+function isCodexToolName(tool = '') {
+  return String(tool || '').toLowerCase().includes('codex');
+}
 
 /**
  * Save base64 images to disk and return image metadata with file paths.
@@ -121,6 +154,7 @@ function toClientAttachment(sessionId, attachment) {
 //   followUpQueue: Array<queuedFollowUp>
 // }
 const liveSessions = new Map();
+const autoCompactInFlight = new Set();
 
 // Global subscribers: WS clients that receive system-level events
 // (session created, deleted, status changes) regardless of which session they're attached to.
@@ -529,6 +563,8 @@ export function setSessionLabel(sessionId, labelId) {
  * then exits. systemd will restart the process automatically.
  */
 export function restartServer(triggerSessionId) {
+  broadcastRestart();
+  saveInterruptedSessions();
   if (triggerSessionId) {
     const metas = loadSessionsMeta();
     const idx = metas.findIndex(m => m.id === triggerSessionId);
@@ -630,6 +666,9 @@ export function createSession(folder, tool, name = '', options = {}) {
   };
   if (options.continuedFrom) {
     session.continuedFrom = options.continuedFrom;
+  }
+  if (options.model) {
+    session.model = options.model;
   }
   if (options.hidden) {
     session.hidden = true;
@@ -812,6 +851,98 @@ function flushQueuedMessages(sessionId) {
   }
 }
 
+function isContextLimitStatus(content = '') {
+  return /(context[_ -]?length[_ -]?exceeded|context length reached|context window (?:full|reached|exceeded)|maximum context length|too many tokens|maximum tokens|input is too long|exceed(?:ed|s)? (?:the )?(?:model )?(?:maximum )?context length)/i
+    .test(String(content || ''));
+}
+
+function updateTurnUsageStats(stats, evt) {
+  if (evt?.type === 'usage') {
+    const inputTokens = Number(evt.inputTokens) || 0;
+    const outputTokens = Number(evt.outputTokens) || 0;
+    stats.maxInputTokens = Math.max(stats.maxInputTokens, inputTokens);
+    stats.maxOutputTokens = Math.max(stats.maxOutputTokens, outputTokens);
+    stats.maxTotalTokens = Math.max(stats.maxTotalTokens, inputTokens + outputTokens);
+  } else if (evt?.type === 'status' && isContextLimitStatus(evt.content)) {
+    stats.contextLimitError = true;
+  }
+}
+
+function autoCompactReason(stats, session) {
+  if (stats.contextLimitError) return 'context limit error';
+  if (isCodexToolName(session?.tool)) {
+    // Codex `turn.completed.usage.input_tokens` is cumulative across model
+    // requests in a turn and can include cached input. It is not the active
+    // context window size, so RemoteLab must not use it for threshold compaction.
+    return '';
+  }
+  if (stats.maxInputTokens >= AUTO_COMPACT_TRIGGER_TOKENS) {
+    return `input tokens ${stats.maxInputTokens} >= ${AUTO_COMPACT_TRIGGER_TOKENS} (context window ${AUTO_COMPACT_CONTEXT_WINDOW} - reserved ${AUTO_COMPACT_RESERVE_TOKENS})`;
+  }
+  if (stats.maxTotalTokens >= AUTO_COMPACT_TOTAL_TOKEN_LIMIT) {
+    return `turn tokens ${stats.maxTotalTokens} >= ${AUTO_COMPACT_TOTAL_TOKEN_LIMIT}`;
+  }
+  return '';
+}
+
+function rollbackLatestUserTurnForContextLimit(sessionId, reason) {
+  const events = loadHistory(sessionId);
+  const lastUserIdx = events.findLastIndex((evt) =>
+    evt?.type === 'message' &&
+    evt?.role === 'user' &&
+    !String(evt?.content || '').startsWith('[Context compaction')
+  );
+  if (lastUserIdx === -1) return false;
+
+  const rolledBack = events[lastUserIdx];
+  saveHistory(sessionId, events.slice(0, lastUserIdx));
+  const rollbackEvt = statusEvent(
+    `Context length reached; rolled back the latest user request (${String(rolledBack.content || '').slice(0, 80)}) and compacting before retry. Please resend it in the continuation session.`
+  );
+  appendEvent(sessionId, rollbackEvt);
+  broadcast(sessionId, { type: 'history', events: loadHistory(sessionId) });
+  console.log(`[session-mgr] Rolled back latest user turn for ${sessionId.slice(0,8)} before compact: ${reason}`);
+  return true;
+}
+
+function shouldAutoCompactSession(sessionId, session, stats) {
+  if (!AUTO_COMPACT_ENABLED) return '';
+  if (!session || session.tool === 'shell') return '';
+  if (autoCompactInFlight.has(sessionId)) return '';
+  const live = liveSessions.get(sessionId);
+  if (live?.runner || getQueuedMessageCount(sessionId) > 0) return '';
+  const history = loadHistory(sessionId);
+  const lastUserMessage = [...history].reverse().find((evt) => evt.type === 'message' && evt.role === 'user');
+  if (String(lastUserMessage?.content || '').startsWith('[Context compaction')) return '';
+  return autoCompactReason(stats, session);
+}
+
+function scheduleAutoCompactIfNeeded(sessionId, session, stats) {
+  const reason = shouldAutoCompactSession(sessionId, session, stats);
+  if (!reason) return false;
+
+  autoCompactInFlight.add(sessionId);
+  if (stats.contextLimitError) {
+    rollbackLatestUserTurnForContextLimit(sessionId, reason);
+  } else {
+    const scheduledEvt = statusEvent(`Auto-compact scheduled: ${reason}`);
+    appendEvent(sessionId, scheduledEvt);
+    broadcast(sessionId, { type: 'event', event: scheduledEvt });
+  }
+
+  setImmediate(() => {
+    compactSession(sessionId, { trigger: 'auto', reason }).catch((err) => {
+      console.error(`[session-mgr] Auto-compact failed for ${sessionId.slice(0,8)}: ${err.message}`);
+      const errEvt = statusEvent(`auto-compact failed: ${err.message}`);
+      appendEvent(sessionId, errEvt);
+      broadcast(sessionId, { type: 'event', event: errEvt });
+    }).finally(() => {
+      autoCompactInFlight.delete(sessionId);
+    });
+  });
+  return true;
+}
+
 /**
  * Send a user message to a session. Spawns a new process if needed.
  */
@@ -957,8 +1088,16 @@ export function sendMessage(sessionId, text, images, options = {}) {
   broadcast(sessionId, { type: 'session', session: buildSessionPayload(session, 'running') });
   broadcastGlobal({ type: 'session', session: buildSessionPayload(session, 'running') });
 
+  const turnUsageStats = {
+    maxInputTokens: 0,
+    maxOutputTokens: 0,
+    maxTotalTokens: 0,
+    contextLimitError: false,
+  };
+
   const onEvent = (evt) => {
     console.log(`[session-mgr] onEvent session=${sessionId.slice(0,8)} type=${evt.type} content=${(evt.content || evt.toolName || '').slice(0, 80)}`);
+    updateTurnUsageStats(turnUsageStats, evt);
     appendEvent(sessionId, evt);
     broadcast(sessionId, { type: 'event', event: evt });
   };
@@ -1027,6 +1166,7 @@ export function sendMessage(sessionId, text, images, options = {}) {
     broadcastGlobal({ type: 'session', session: buildSessionPayload(freshSession, 'idle') });
     // Trigger async sidebar summary (non-blocking, does not affect session flow)
     triggerSummary({ id: sessionId, folder: freshSession.folder, name: freshSession.name || '' });
+    scheduleAutoCompactIfNeeded(sessionId, freshSession, turnUsageStats);
     // Check if a pending restart is waiting for all sessions to be idle
     checkPendingRestartOnIdle();
 
@@ -1153,16 +1293,21 @@ export function getHistory(sessionId) {
 
 
 /**
- * Auto-compact a session: generate summary, create new session, seamlessly switch listeners.
+ * Compact a session: generate summary, create new session, seamlessly switch listeners.
  */
-export async function compactSession(sessionId) {
+export async function compactSession(sessionId, options = {}) {
   const session = getSession(sessionId);
   if (!session) throw new Error('Session not found');
+  const live = liveSessions.get(sessionId);
+  if (live?.runner) throw new Error('Cannot compact while session is running');
 
-  console.log(`[session-mgr] Starting compact for session ${sessionId.slice(0,8)}`);
+  const trigger = options.trigger === 'auto' ? 'auto' : 'manual';
+  const reason = options.reason ? ` (${options.reason})` : '';
+
+  console.log(`[session-mgr] Starting ${trigger} compact for session ${sessionId.slice(0,8)}${reason}`);
 
   // Broadcast compacting status to listeners
-  const compactingEvt = statusEvent('Compacting context...');
+  const compactingEvt = statusEvent(trigger === 'auto' ? `Auto-compacting context${reason}...` : 'Compacting context...');
   appendEvent(sessionId, compactingEvt);
   broadcast(sessionId, { type: 'event', event: compactingEvt });
 
@@ -1181,7 +1326,11 @@ export async function compactSession(sessionId) {
   }
 
   // Create new session
-  const newSession = createSession(session.folder, session.tool, newName, { continuedFrom: sessionId });
+  const newSession = createSession(session.folder, session.tool, newName, {
+    continuedFrom: sessionId,
+    hidden: session.hidden,
+    model: session.model,
+  });
   console.log(`[session-mgr] Created continuation session ${newSession.id.slice(0,8)}`);
 
   // Record compact events in both sessions
@@ -1275,6 +1424,13 @@ function saveInterruptedSessions() {
     if (live.runner && live.status === 'running') {
       const claudeSessionId = live.runner.claudeSessionId || live.claudeSessionId;
       const codexThreadId = live.runner.codexThreadId || live.codexThreadId;
+      if (claudeSessionId) {
+        live.claudeSessionId = claudeSessionId;
+      }
+      if (codexThreadId) {
+        live.codexThreadId = codexThreadId;
+      }
+      persistSessionIds(sessionId, live.claudeSessionId, live.codexThreadId);
       interrupted.push({ sessionId, claudeSessionId, codexThreadId });
       // Record interrupt event in history
       const evt = restartInterruptEvent();
@@ -1303,12 +1459,13 @@ export async function recoverInterruptedSessions() {
     console.log(`[session-mgr] Recovering ${interrupted.length} interrupted session(s)`);
     // Brief delay to let the server fully initialize
     await new Promise(r => setTimeout(r, 2000));
-    for (const { sessionId } of interrupted) {
+    for (const { sessionId, claudeSessionId, codexThreadId } of interrupted) {
       const session = getSession(sessionId);
       if (!session) {
         console.log(`[session-mgr] Interrupted session ${sessionId.slice(0, 8)} not found, skipping`);
         continue;
       }
+      persistSessionIds(sessionId, claudeSessionId, codexThreadId);
       console.log(`[session-mgr] Auto-resuming session ${sessionId.slice(0, 8)}: ${session.name}`);
       // Append resume event to history so it shows in chat on reconnect
       const resumeEvt = restartResumeEvent();

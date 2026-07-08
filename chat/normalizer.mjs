@@ -41,8 +41,8 @@ export function statusEvent(content) {
   return createEvent('status', { role: 'system', content });
 }
 
-export function usageEvent(inputTokens, outputTokens, cacheCreationTokens = 0, cacheReadTokens = 0) {
-  return createEvent('usage', { role: 'system', inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens });
+export function usageEvent(inputTokens, outputTokens, cacheCreationTokens = 0, cacheReadTokens = 0, extra = {}) {
+  return createEvent('usage', { role: 'system', inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, ...extra });
 }
 
 export function sessionErrorEvent(message) {
