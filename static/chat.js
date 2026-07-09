@@ -118,7 +118,6 @@
   const msgInput = document.getElementById("msgInput");
   const sendBtn = document.getElementById("sendBtn");
   const headerTitle = document.getElementById("headerTitle");
-  const headerLeft = headerTitle.closest(".header-left");
   const statusText = document.getElementById("statusText");
   const imgBtn = document.getElementById("imgBtn");
   const imgFileInput = document.getElementById("imgFileInput");
@@ -137,12 +136,6 @@
   const progressPanel = document.getElementById("progressPanel");
   const taskPanel = document.getElementById("taskPanel");
   const workflowView = document.getElementById("workflowView");
-  const headerCtx = document.getElementById("headerCtx");
-  const headerCtxDetail = document.getElementById("headerCtxDetail");
-  const headerCtxFill = document.getElementById("headerCtxFill");
-  const headerCtxPct = document.getElementById("headerCtxPct");
-  const headerCtxCompress = document.getElementById("headerCtxCompress");
-  const headerCtxClear = document.getElementById("headerCtxClear");
   const floatingLogo = document.getElementById("floatingLogo");
   const headerLogo = document.getElementById("headerLogo");
 
@@ -1662,90 +1655,7 @@
     messagesInner.appendChild(div);
   }
 
-  const CONTEXT_WINDOW = 200000; // claude-sonnet context window
-  const CONTEXT_DANGER_THRESHOLD = 0.85; // header danger threshold
-
-  function fmtTok(n) {
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-    if (n >= 10000) return Math.round(n / 1000) + "k";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(n);
-  }
-
-  function updateHeaderContext(input, output, cacheWrite, cacheRead) {
-    // Context fill = input + cacheCreation.
-    // cacheCreation accumulates the system prompt (first call) + all conversation history
-    // (each subsequent call), so it ≈ the total tokens sent on the most recent API call.
-    //
-    // cacheRead is NOT included: it's a cumulative count of how many times previously-cached
-    // content was re-read across ALL API calls in the run (e.g. system prompt re-read 9× for
-    // a task with 9 tool calls = 450k), so it always exceeds the 200k window and is meaningless
-    // for measuring context fill.
-    const contextTotal = input + cacheWrite;
-    const pct = Math.min(contextTotal / CONTEXT_WINDOW, 1);
-    const pctRounded = Math.round(pct * 100);
-
-    // Line 1: total context (what fills the window) + output
-    // Line 2: breakdown — new input this call vs accumulated cache
-    headerCtxDetail.textContent =
-      `ctx: ${fmtTok(contextTotal)}  out: ${fmtTok(output)}\nin: ${fmtTok(input)}  +c: ${fmtTok(cacheWrite)}`;
-
-    headerCtxFill.style.width = `${pct * 100}%`;
-    headerCtxFill.className = "header-ctx-fill" +
-      (pct >= CONTEXT_DANGER_THRESHOLD ? " danger" : pct >= 0.6 ? " warn" : "");
-
-    headerCtxPct.textContent = `${pctRounded}%`;
-    headerCtxPct.className = "header-ctx-pct" + (pct >= CONTEXT_DANGER_THRESHOLD ? " danger" : "");
-
-    if (pct >= CONTEXT_DANGER_THRESHOLD) {
-      headerCtxCompress.classList.add("visible");
-    } else {
-      headerCtxCompress.classList.remove("visible");
-    }
-    headerCtxClear.classList.add("visible");
-
-    // Shrink the left section to its content width, but never collapse to 0
-    headerLeft.style.flex = "0 0 auto";
-    headerTitle.style.flex = "";  // clear any stale inline style on h1
-    headerCtx.classList.add("visible");
-  }
-
-  function resetHeaderContext() {
-    headerCtx.classList.remove("visible");
-    headerCtxCompress.disabled = false;
-    headerCtxCompress.textContent = "Compress";
-    headerCtxClear.disabled = false;
-    headerCtxClear.textContent = "Clear";
-    headerLeft.style.flex = "";
-  }
-
-  headerCtxCompress.addEventListener("click", () => {
-    if (!currentSessionId) return;
-    wsSend({ action: "compact" });
-    headerCtxCompress.disabled = true;
-    headerCtxCompress.textContent = "Compressing…";
-  });
-
-  headerCtxClear.addEventListener("click", () => {
-    if (!currentSessionId) return;
-    const sess = sessions.find((s) => s.id === currentSessionId);
-    if (!sess) return;
-    if (!confirm("清空这个 Session？会创建一个全新的会话，AI 不会继承之前的对话内容。")) return;
-    headerCtxClear.disabled = true;
-    headerCtxClear.textContent = "Clearing…";
-    pendingClearedBanner = true;
-    wsSend({ action: "create", folder: sess.folder, tool: sess.tool || selectedTool, name: sess.name || "" });
-    const handler = (ev) => {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === "session" && msg.session) {
-        ws.removeEventListener("message", handler);
-        attachSession(msg.session.id, msg.session);
-        wsSend({ action: "list" });
-      }
-    };
-    ws.addEventListener("message", handler);
-  });
+  function resetHeaderContext() {}
 
   function renderUsage(evt) {
     const input = evt.inputTokens || 0;
@@ -1754,8 +1664,6 @@
     // cacheRead excluded: it's cumulative across all API calls in the run, not per-call context
     const total = input + cacheWrite;
     sessionContextTotal = total;
-
-    updateHeaderContext(input, output, cacheWrite, evt.cacheReadTokens || 0);
 
     const div = document.createElement("div");
     div.className = "usage-info";

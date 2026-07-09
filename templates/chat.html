@@ -251,84 +251,6 @@ body {
   flex: 1 1 auto;
 }
 
-/* ---- Header context bar ---- */
-.header-ctx {
-  flex: 1 1 30%;
-  display: none;
-  align-items: center;
-  gap: 6px;
-  min-width: 30%;
-  padding: 0 4px;
-}
-.header-ctx.visible { display: flex; }
-.header-ctx-detail {
-  font-size: 9px;
-  color: var(--text-muted);
-  white-space: pre;
-  line-height: 1.5;
-  flex-shrink: 0;
-}
-.header-ctx-bar-wrap {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 40px;
-}
-.header-ctx-track {
-  flex: 1;
-  height: 5px;
-  border-radius: 3px;
-  background: var(--border);
-  overflow: hidden;
-  min-width: 30px;
-}
-.header-ctx-fill {
-  height: 100%;
-  border-radius: 3px;
-  background: var(--success);
-  transition: width 0.4s ease, background 0.4s ease;
-}
-.header-ctx-fill.warn { background: var(--warning); }
-.header-ctx-fill.danger { background: var(--error); }
-.header-ctx-pct {
-  font-size: 10px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-  min-width: 28px;
-  text-align: right;
-}
-.header-ctx-pct.danger { color: var(--error); font-weight: 700; }
-.header-ctx-compress {
-  display: none;
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  border: 1px solid var(--error);
-  background: transparent;
-  color: var(--error);
-  cursor: pointer;
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-.header-ctx-compress.visible { display: block; }
-.header-ctx-compress:hover { background: var(--error); color: #fff; }
-.header-ctx-compress:disabled { opacity: 0.5; cursor: not-allowed; }
-.header-ctx-clear {
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-  white-space: nowrap;
-  display: none;
-}
-.header-ctx-clear:hover { background: var(--bg-tertiary); color: var(--text); }
-.header-ctx-clear:disabled { opacity: 0.5; cursor: not-allowed; }
-.header-ctx-clear.visible { display: block; }
 .header-btn {
   background: none; border: none; color: var(--text-secondary);
   font-size: 16px; cursor: pointer; padding: 6px; border-radius: 6px;
@@ -351,7 +273,6 @@ body {
   .header-left { flex: 0 1 auto; max-width: 30%; }
   .header h1 { font-size: 13px; }
   #statusText { display: none; }
-  .header-ctx-detail { display: none; }
   .header-right { gap: 2px; }
   .header-right .header-btn { width: 28px; height: 28px; padding: 4px; }
 }
@@ -2535,17 +2456,6 @@ body {
   <div class="header-left">
     <button class="header-btn" id="menuBtn" title="Sessions">&#9776;</button>
     <h1 id="headerTitle">RemoteLab Chat</h1>
-  </div>
-  <div class="header-ctx" id="headerCtx">
-    <div class="header-ctx-detail" id="headerCtxDetail"></div>
-    <div class="header-ctx-bar-wrap">
-      <div class="header-ctx-track">
-        <div class="header-ctx-fill" id="headerCtxFill"></div>
-      </div>
-      <span class="header-ctx-pct" id="headerCtxPct"></span>
-    </div>
-    <button class="header-ctx-compress" id="headerCtxCompress">Compress</button>
-    <button class="header-ctx-clear" id="headerCtxClear">Clear</button>
   </div>
   <div class="header-right">
     <a class="header-btn" href="/reports" target="_blank" title="All Reports" style="text-decoration:none;font-size:12px;font-weight:500;color:var(--text-secondary);">
