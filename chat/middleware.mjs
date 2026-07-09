@@ -55,10 +55,11 @@ export function setSecurityHeaders(res, nonce) {
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}'`,
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net",
+    "font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net",
     "connect-src 'self' ws: wss:",
     "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
   ].join('; '));
 }
 

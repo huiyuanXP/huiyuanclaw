@@ -92,7 +92,7 @@ export function attachWebSocket(server) {
 
 function wsSend(ws, data) {
   if (ws.readyState === 1) {
-    ws.send(JSON.stringify(data));
+    ws.send(JSON.stringify({ ...data, serverTime: Date.now() }));
   }
 }
 

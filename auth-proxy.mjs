@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'http';
-import { LISTEN_PORT, SECURE_COOKIES } from './lib/config.mjs';
+import { LISTEN_BIND_HOST, LISTEN_PORT, SECURE_COOKIES } from './lib/config.mjs';
 import { handleRequest } from './lib/router.mjs';
 import { handleWebSocketUpgrade } from './lib/proxy.mjs';
 import { respawnAllSessions, killAllSessionTtyd } from './lib/sessions.mjs';
@@ -26,8 +26,8 @@ function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-server.listen(LISTEN_PORT, '127.0.0.1', async () => {
-  console.log(`Auth proxy listening on http://127.0.0.1:${LISTEN_PORT}`);
+server.listen(LISTEN_PORT, LISTEN_BIND_HOST, async () => {
+  console.log(`Auth proxy listening on http://${LISTEN_BIND_HOST}:${LISTEN_PORT}`);
   console.log(`Cookie mode: ${SECURE_COOKIES ? 'Secure (HTTPS)' : 'Non-secure (localhost)'}`);
 
   // Respawn ttyd for all existing sessions

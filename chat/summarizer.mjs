@@ -75,7 +75,7 @@ function getConfiguredModel(toolId, fallbackModel = '') {
   if (toolId === 'claude') {
     return chatSettings.claudeModel || fallbackModel || 'sonnet';
   }
-  return chatSettings.codexModel || fallbackModel || 'gpt-5.4';
+  return chatSettings.codexModel || fallbackModel || 'gpt-5.5';
 }
 
 async function runPromptOnce(prompt, {

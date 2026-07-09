@@ -385,11 +385,51 @@ remotelab --help               Show help
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `CHAT_PORT` | `7690` | Chat server port |
+| `CHAT_BIND_HOST` | `127.0.0.1` | Chat server bind host. Use `0.0.0.0` only for trusted LAN access |
 | `LISTEN_PORT` | `7681` | Auth proxy port |
+| `LISTEN_BIND_HOST` | `127.0.0.1` | Auth proxy bind host |
 | `SESSION_EXPIRY` | `86400000` | Cookie lifetime in ms (24h) |
 | `SECURE_COOKIES` | `1` | Set `0` for localhost without HTTPS |
-| `AUTO_COMPACT_THRESHOLD` | `0.80` | Context auto-compress at this % of window |
-| `CONTEXT_WINDOW_SIZE` | `200000` | Token window size |
+| `REMOTELAB_ATTACHMENT_MAX_BYTES` | `1073741824` | Attachment upload limit in bytes (1 GB) |
+| `REMOTELAB_AUTO_COMPACT` | `1` | Set `0` to disable RemoteLab continuation-session compaction |
+| `REMOTELAB_AUTO_COMPACT_CONTEXT_WINDOW` | `1047576` | RemoteLab context window used to derive the app-layer compact trigger |
+| `REMOTELAB_AUTO_COMPACT_RESERVE_TOKENS` | `105197` | Tokens reserved for the compacting turn |
+| `REMOTELAB_AUTO_COMPACT_TRIGGER_TOKENS` | `942379` | RemoteLab app-layer compact trigger for non-Codex tools: context window minus reserved tokens |
+| `REMOTELAB_AUTO_COMPACT_TOTAL_TOKEN_LIMIT` | `942379` | RemoteLab auto-compact trigger based on input + output tokens for non-Codex tools |
+| `REMOTELAB_CODEX_MODEL_CONTEXT_WINDOW` | `1047576` | Codex CLI `model_context_window` override for GPT-5.4/5.5 runs |
+| `REMOTELAB_CODEX_AUTO_COMPACT_RESERVE_TOKENS` | `105197` | Tokens reserved when deriving the Codex native compact trigger |
+| `REMOTELAB_CODEX_AUTO_COMPACT_TRIGGER_TOKENS` | `942379` | Codex CLI native `model_auto_compact_token_limit` override actually passed to Codex |
+| `REMOTELAB_CODEX_WEB_SEARCH` | `live` | Codex CLI web search mode |
+| `REMOTELAB_CODEX_AGENT_MAX_THREADS` | `4` | Codex subagent concurrent thread cap |
+
+### Local LAN Access for Large Uploads
+
+Cloudflare is still the recommended public entrypoint, but its proxy upload limits can block large files. For trusted local-network use, expose only the chat server on the LAN and keep the auth proxy on localhost:
+
+```bash
+mkdir -p ~/.config/systemd/user/remotelab-chat.service.d
+cat > ~/.config/systemd/user/remotelab-chat.service.d/40-lan-access.conf <<'EOF'
+[Service]
+Environment=CHAT_BIND_HOST=0.0.0.0
+Environment=SECURE_COOKIES=0
+EOF
+
+systemctl --user daemon-reload
+remotelab restart chat
+```
+
+Do not set `LISTEN_BIND_HOST=0.0.0.0` unless you explicitly want the legacy auth proxy reachable from the LAN. The normal large-upload path only needs `CHAT_BIND_HOST`.
+
+After each restart, re-check the current LAN IP and active port before sharing a link. Do not reuse an old local URL blindly, because local ports or network interfaces can change after service restarts, conflicts, VPN changes, or Wi-Fi changes.
+
+```bash
+LAN_IP=$(ip -4 route get 1.1.1.1 | awk '{print $7; exit}')
+CHAT_PORT=${CHAT_PORT:-7690}
+TOKEN=$(node -e "console.log(JSON.parse(require('fs').readFileSync(require('os').homedir() + '/.config/claude-web/auth.json', 'utf8')).token)")
+echo "http://${LAN_IP}:${CHAT_PORT}/?token=${TOKEN}"
+```
+
+Use the printed URL directly on devices in the same trusted LAN. It bypasses Cloudflare for uploads, but it is still authenticated by the RemoteLab access token. If the URL does not open from another device, check Wi-Fi isolation, local firewall rules, VPN routing, and whether `ss -tlnp` shows the chat server listening on `0.0.0.0:${CHAT_PORT}`.
 
 ## Security
 
@@ -398,7 +438,7 @@ remotelab --help               Show help
 - **Optional scrypt-hashed password** login
 - **HttpOnly + Secure + SameSite=Strict** session cookies (24h expiry)
 - **Per-IP rate limiting** with exponential backoff on failed login (1→2→4→15 min)
-- **Server binds to 127.0.0.1 only** — no direct external exposure
+- **Server binds to 127.0.0.1 by default** — set `CHAT_BIND_HOST=0.0.0.0` only for trusted LAN access
 - **CSP headers** with nonce-based script allowlist
 
 ## API Reference

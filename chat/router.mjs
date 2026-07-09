@@ -1,4 +1,4 @@
-import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync, createReadStream } from 'fs';
+import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync, createReadStream, createWriteStream, unlinkSync } from 'fs';
 import { spawn, execFile } from 'child_process';
 import { promisify } from 'util';
 import { readdir, stat } from 'fs/promises';
@@ -21,13 +21,19 @@ import { getSidebarState, callHaiku } from './summarizer.mjs';
 import { listReports, getReport, getReportHtml, createReport, markAsRead, deleteReport } from './reports.mjs';
 import { getModelsForTool } from './models.mjs';
 import { initTaskManager, createTask, getTask, listTasks, updateTask, deleteTask } from './task-manager.mjs';
-import { readBody, readBodyBinary } from '../lib/utils.mjs';
+import { getTtsStatus, synthesizeSpeech } from './tts.mjs';
+import { readBody } from '../lib/utils.mjs';
 import {
   getClientIp, isRateLimited, recordFailedAttempt, clearFailedAttempts,
   setSecurityHeaders, generateNonce, requireAuth,
 } from './middleware.mjs';
 
 const DEFAULT_TOOL = 'codex';
+const DEFAULT_ATTACHMENT_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB
+const ATTACHMENT_UPLOAD_MAX_BYTES = Number.parseInt(
+  process.env.REMOTELAB_ATTACHMENT_MAX_BYTES || `${DEFAULT_ATTACHMENT_UPLOAD_MAX_BYTES}`,
+  10,
+);
 const DEFAULT_REPORT_WHITELIST = [
   join(homedir(), 'DailyNews'),
   join(homedir(), 'RLOrchestrator'),
@@ -56,6 +62,69 @@ function isLoopbackRequest(req) {
     || remote === '::ffff:127.0.0.1';
 }
 
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return 'unknown size';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function saveUploadStream(req, targetPath, maxBytes) {
+  return new Promise((resolvePromise, reject) => {
+    const tempPath = `${targetPath}.${randomBytes(6).toString('hex')}.uploading`;
+    const out = createWriteStream(tempPath, { flags: 'wx' });
+    let size = 0;
+    let settled = false;
+
+    const cleanupTemp = () => {
+      try { if (existsSync(tempPath)) unlinkSync(tempPath); } catch {}
+    };
+
+    const finishReject = (error) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      cleanupTemp();
+      reject(error);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        finishReject(Object.assign(new Error('Request body too large'), { code: 'BODY_TOO_LARGE', size }));
+        req.destroy();
+        return;
+      }
+      if (!out.write(chunk)) req.pause();
+    });
+
+    out.on('drain', () => {
+      if (!settled) req.resume();
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      out.end();
+    });
+
+    req.on('error', finishReject);
+    out.on('error', finishReject);
+    out.on('finish', () => {
+      if (settled) return;
+      try {
+        renameSync(tempPath, targetPath);
+        settled = true;
+        resolvePromise(size);
+      } catch (error) {
+        finishReject(error);
+      }
+    });
+  });
+}
+
 function mergePatch(base, patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return patch;
@@ -71,6 +140,41 @@ function mergePatch(base, patch) {
   return result;
 }
 
+function listRegisteredWorkspaceFolders() {
+  const settings = loadRuntimeSettings();
+  const folders = [];
+  const seen = new Set();
+  const add = (folder) => {
+    if (typeof folder !== 'string') return;
+    const normalized = folder.trim();
+    if (!normalized || seen.has(normalized)) return;
+    seen.add(normalized);
+    folders.push(normalized);
+  };
+
+  if (Array.isArray(settings.folderOrder) && settings.folderOrder.length > 0) {
+    settings.folderOrder.forEach(add);
+  } else if (settings.collapsedFolders && typeof settings.collapsedFolders === 'object') {
+    Object.keys(settings.collapsedFolders).forEach(add);
+  }
+
+  return folders;
+}
+
+function normalizeFolderKey(folder) {
+  if (typeof folder !== 'string') return '';
+  const trimmed = folder.trim();
+  if (!trimmed) return '';
+  const expanded = trimmed.startsWith('~')
+    ? join(homedir(), trimmed.slice(1))
+    : trimmed;
+  return resolve(expanded).replace(/\/+$/, '');
+}
+
+function sameFolderPath(a, b) {
+  return normalizeFolderKey(a) === normalizeFolderKey(b);
+}
+
 function deleteFolderUiState(folder) {
   let changed = false;
 
@@ -83,16 +187,20 @@ function deleteFolderUiState(folder) {
     }
 
     if (Array.isArray(data.folderOrder)) {
-      const nextOrder = data.folderOrder.filter((entry) => entry !== folder);
+      const nextOrder = data.folderOrder.filter((entry) => !sameFolderPath(entry, folder));
       if (nextOrder.length !== data.folderOrder.length) {
         data.folderOrder = nextOrder;
         changed = true;
       }
     }
 
-    if (data.collapsedFolders && typeof data.collapsedFolders === 'object' && data.collapsedFolders[folder] !== undefined) {
-      delete data.collapsedFolders[folder];
-      changed = true;
+    if (data.collapsedFolders && typeof data.collapsedFolders === 'object') {
+      for (const key of Object.keys(data.collapsedFolders)) {
+        if (sameFolderPath(key, folder)) {
+          delete data.collapsedFolders[key];
+          changed = true;
+        }
+      }
     }
 
     if (changed) {
@@ -110,9 +218,17 @@ function deleteFolderUiState(folder) {
       if (err.code !== 'ENOENT') console.warn('[router] Failed to parse quick replies:', err.message);
     }
 
-    if (quickReplies && typeof quickReplies === 'object' && quickReplies[folder] !== undefined) {
-      delete quickReplies[folder];
-      writeFileSync(QUICK_REPLIES_FILE, JSON.stringify(quickReplies, null, 2));
+    if (quickReplies && typeof quickReplies === 'object') {
+      let quickRepliesChanged = false;
+      for (const key of Object.keys(quickReplies)) {
+        if (sameFolderPath(key, folder)) {
+          delete quickReplies[key];
+          quickRepliesChanged = true;
+        }
+      }
+      if (quickRepliesChanged) {
+        writeFileSync(QUICK_REPLIES_FILE, JSON.stringify(quickReplies, null, 2));
+      }
     }
   } catch (err) {
     console.warn('[router] Failed to update quick replies during folder delete:', err.message);
@@ -602,6 +718,45 @@ export async function handleRequest(req, res) {
 
   // ---- API endpoints ----
 
+  if (pathname === '/api/tts/status' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(getTtsStatus()));
+    return;
+  }
+
+  if (pathname === '/api/tts/speak' && req.method === 'POST') {
+    let body;
+    try { body = await readBody(req, 8192); } catch (err) {
+      if (err.code === 'BODY_TOO_LARGE') {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Request body too large' }));
+        return;
+      }
+      throw err;
+    }
+    try {
+      const payload = JSON.parse(body || '{}');
+      const audio = await synthesizeSpeech(payload.text);
+      res.writeHead(200, {
+        'Content-Type': audio.contentType,
+        'Content-Length': String(audio.size),
+        'Cache-Control': 'private, max-age=86400',
+        'X-RemoteLab-TTS-Provider': audio.provider,
+        'X-RemoteLab-TTS-Voice': audio.voice,
+      });
+      audio.stream.pipe(res);
+      audio.stream.on('error', (err) => {
+        console.error(`[router] TTS stream error: ${err.message}`);
+      });
+    } catch (err) {
+      const statusCode = Number.isInteger(err.statusCode) ? err.statusCode : 500;
+      console.warn(`[router] TTS failed: ${err.message}`);
+      res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
+
   if (pathname === '/api/sessions' && req.method === 'GET') {
     const sessionList = listSessions().filter(s => !s.hidden);
     const folderFilter = parsedUrl.query.folder;
@@ -897,11 +1052,28 @@ export async function handleRequest(req, res) {
       if (!folderMap.has(s.folder)) folderMap.set(s.folder, []);
       folderMap.get(s.folder).push(s);
     }
+
+    const registeredFolders = listRegisteredWorkspaceFolders();
+    for (const folder of registeredFolders) {
+      if (!folderMap.has(folder)) folderMap.set(folder, []);
+    }
+
+    const orderIndex = new Map(registeredFolders.map((folder, index) => [folder, index]));
     const folders = Array.from(folderMap.entries()).map(([folder, sess]) => ({
       folder,
       sessionCount: sess.length,
+      activeCount: sess.filter(s => s.status === 'running').length,
+      registered: orderIndex.has(folder),
+      exists: existsSync(folder) && statSync(folder).isDirectory(),
       sessions: sess.map(s => ({ id: s.id, name: s.name, tool: s.tool, status: s.status, created: s.created })),
-    }));
+    })).sort((a, b) => {
+      const idxA = orderIndex.has(a.folder) ? orderIndex.get(a.folder) : Number.POSITIVE_INFINITY;
+      const idxB = orderIndex.has(b.folder) ? orderIndex.get(b.folder) : Number.POSITIVE_INFINITY;
+      if (idxA !== idxB) return idxA - idxB;
+      const earliestA = a.sessions.reduce((min, s) => s.created && s.created < min ? s.created : min, 'z');
+      const earliestB = b.sessions.reduce((min, s) => s.created && s.created < min ? s.created : min, 'z');
+      return earliestA.localeCompare(earliestB);
+    });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ folders }));
     return;
@@ -910,7 +1082,7 @@ export async function handleRequest(req, res) {
   const folderMatch = pathname.match(/^\/api\/folders\/([^/]+)$/);
   if (folderMatch && req.method === 'DELETE') {
     const folderPath = decodeURIComponent(folderMatch[1]);
-    const folderSessions = listSessions().filter((session) => session.folder === folderPath);
+    const folderSessions = listSessions().filter((session) => sameFolderPath(session.folder, folderPath));
     for (const session of folderSessions) {
       deleteSession(session.id);
     }
@@ -1653,33 +1825,32 @@ export async function handleRequest(req, res) {
       return;
     }
 
-    let body;
     try {
-      body = await readBodyBinary(req, 52428800); // 50 MB limit
+      const sizeBytes = await saveUploadStream(req, targetPath, ATTACHMENT_UPLOAD_MAX_BYTES);
+      console.log(`[router] upload saved: ${resolvedTarget} (${sizeBytes} bytes)`);
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        path: resolvedTarget,
+        filename: safeName,
+        originalName: safeName,
+        mimeType: rawMimeType,
+        sizeBytes,
+        url: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}`,
+        downloadUrl: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}?download=1`,
+        renderAs: rawMimeType.startsWith('image/') ? 'image' : 'file',
+      }));
+      return;
     } catch (err) {
       if (err.code === 'BODY_TOO_LARGE') {
         res.writeHead(413, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'File too large (max 50 MB)' }));
+        res.end(JSON.stringify({
+          error: `File too large (max ${formatBytes(ATTACHMENT_UPLOAD_MAX_BYTES)})`,
+        }));
         return;
       }
       throw err;
     }
-
-    writeFileSync(targetPath, body);
-    console.log(`[router] upload saved: ${resolvedTarget} (${body.length} bytes)`);
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      path: resolvedTarget,
-      filename: safeName,
-      originalName: safeName,
-      mimeType: rawMimeType,
-      sizeBytes: body.length,
-      url: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}`,
-      downloadUrl: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}?download=1`,
-      renderAs: rawMimeType.startsWith('image/') ? 'image' : 'file',
-    }));
-    return;
   }
 
   const sessionAttachmentMatch = pathname.match(/^\/api\/sessions\/([a-f0-9]+)\/attachments\/([^/]+)$/);

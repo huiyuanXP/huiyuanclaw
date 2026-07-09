@@ -1,0 +1,4 @@
+interface:
+  display_name: "Audio/Video Transcript"
+  short_description: "Transcribe local audio or video with faster-whisper and summarize the spoken content."
+  default_prompt: "Use this skill when a user attaches or references local audio/video and asks for STT, subtitles, transcription, or a content summary."

@@ -42,7 +42,7 @@
     });
   }
 
-  function createMessageToolbar(copyTextValue) {
+  function createMessageToolbar(copyTextValue, options = {}) {
     const toolbar = document.createElement("div");
     toolbar.className = "message-toolbar";
 
@@ -70,7 +70,75 @@
     }
 
     toolbar.appendChild(copyBtn);
+    if (options.ttsContext?.segments?.length) {
+      const readBtn = document.createElement("button");
+      readBtn.type = "button";
+      readBtn.className = "message-toolbar-btn";
+      readBtn.textContent = "朗读";
+      readBtn.title = "从开头朗读这条回复";
+      readBtn.addEventListener("click", () => {
+        startTtsFromSegments(options.ttsContext, 0);
+      });
+      toolbar.appendChild(readBtn);
+    }
     return toolbar;
+  }
+
+  function getBrowserTimeZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function formatMessageTimestamp(value, options = {}) {
+    if (!value) return "";
+    const rawTime = typeof value === "number" ? value : new Date(value).getTime();
+    const time = rawTime + (options.fromServer ? serverClockOffsetMs : 0);
+    if (!Number.isFinite(time)) return "";
+    const d = new Date(time);
+    const pad = (n) => String(n).padStart(2, "0");
+    const timeZone = getBrowserTimeZone();
+
+    try {
+      const formatter = new Intl.DateTimeFormat("en-US", {
+        ...(timeZone ? { timeZone } : {}),
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+        timeZoneName: "short",
+      });
+      const parts = Object.fromEntries(
+        formatter.formatToParts(d).map((part) => [part.type, part.value])
+      );
+      const zoneName = parts.timeZoneName ? ` ${parts.timeZoneName}` : "";
+      return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.dayPeriod}${zoneName}`;
+    } catch {
+      const hours = d.getHours();
+      const period = hours >= 12 ? "PM" : "AM";
+      const hour12 = hours % 12 || 12;
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(hour12)}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${period}`;
+    }
+  }
+
+  function createAssistantTimestamp(evt) {
+    const localTime = evt.clientReceivedAt;
+    const serverTime = evt.timestamp || evt.createdAt || evt.created;
+    const timestamp = localTime
+      ? formatMessageTimestamp(localTime)
+      : formatMessageTimestamp(serverTime, { fromServer: true });
+    if (!timestamp) return null;
+    const badge = document.createElement("div");
+    badge.className = "assistant-timestamp";
+    badge.textContent = timestamp;
+    const timeZone = getBrowserTimeZone();
+    badge.title = timeZone ? `${timestamp} (${timeZone})` : timestamp;
+    return badge;
   }
 
   // Reliable touch detection: add class to <html> so CSS can target it
@@ -96,14 +164,24 @@
   const messagesEl = document.getElementById("messages");
   const messagesInner = document.getElementById("messagesInner");
   const emptyState = document.getElementById("emptyState");
+  const ttsPlayer = document.getElementById("ttsPlayer");
+  const ttsPlayPause = document.getElementById("ttsPlayPause");
+  const ttsStop = document.getElementById("ttsStop");
+  const ttsSpeed = document.getElementById("ttsSpeed");
+  const ttsFollow = document.getElementById("ttsFollow");
+  const ttsProgress = document.getElementById("ttsProgress");
+  const ttsMeta = document.getElementById("ttsMeta");
+  const ttsCurrentText = document.getElementById("ttsCurrentText");
   const msgInput = document.getElementById("msgInput");
   const sendBtn = document.getElementById("sendBtn");
   const headerTitle = document.getElementById("headerTitle");
-  const headerLeft = headerTitle.closest(".header-left");
   const statusText = document.getElementById("statusText");
   const imgBtn = document.getElementById("imgBtn");
   const imgFileInput = document.getElementById("imgFileInput");
   const imgPreviewStrip = document.getElementById("imgPreviewStrip");
+  const uploadProgress = document.getElementById("uploadProgress");
+  const uploadProgressFill = document.getElementById("uploadProgressFill");
+  const uploadProgressText = document.getElementById("uploadProgressText");
   const inlineToolSelect = document.getElementById("inlineToolSelect");
   const inlineModelSelect = document.getElementById("inlineModelSelect");
   const thinkingToggle = document.getElementById("thinkingToggle");
@@ -115,12 +193,6 @@
   const progressPanel = document.getElementById("progressPanel");
   const taskPanel = document.getElementById("taskPanel");
   const workflowView = document.getElementById("workflowView");
-  const headerCtx = document.getElementById("headerCtx");
-  const headerCtxDetail = document.getElementById("headerCtxDetail");
-  const headerCtxFill = document.getElementById("headerCtxFill");
-  const headerCtxPct = document.getElementById("headerCtxPct");
-  const headerCtxCompress = document.getElementById("headerCtxCompress");
-  const headerCtxClear = document.getElementById("headerCtxClear");
   const floatingLogo = document.getElementById("floatingLogo");
   const headerLogo = document.getElementById("headerLogo");
 
@@ -136,16 +208,35 @@
   let showArchived = false;
   let currentHistory = []; // raw events for current session (used by Recover)
   let currentQueuedMessages = [];
+  let isUploadingAttachment = false;
   let sessionContextTotal = 0; // latest total context tokens (input + cache)
   let pendingSummary = new Set(); // sessionIds awaiting summary generation
   let currentTaskDetailId = null; // currently viewed task in main content area
   let taskDetailCountdownInterval = null; // interval for next-run countdown in task detail panel
   let activeRunPollInterval = null; // interval for polling a live run's status
   let lastSidebarUpdatedAt = {}; // sessionId -> last known updatedAt
+  let serverClockOffsetMs = 0; // clientNow - serverNow; corrects display when host clock drifts
 
   let sessionLastMessage = {}; // sessionId -> last sent message text
   let pendingClearedBanner = false; // show cleared banner on next history load
   let sessionLabels = []; // loaded from /api/session-labels
+
+  const ttsAudio = new Audio();
+  const ttsState = {
+    active: false,
+    playing: false,
+    messageId: null,
+    messageEl: null,
+    segments: [],
+    index: 0,
+    objectUrl: null,
+    abortController: null,
+    cache: new Map(),
+    pending: new Map(),
+    autoFollow: true,
+    programmaticScroll: false,
+    speed: Number(localStorage.getItem("ttsSpeed") || "1") || 1,
+  };
 
   let selectedTool = localStorage.getItem("selectedTool") || null;
   let selectedModel = localStorage.getItem("selectedModel") || "";
@@ -236,6 +327,297 @@
       n.close();
     };
   }
+
+  // ---- Text to speech ----
+  const TTS_BLOCK_SELECTOR = "a, code, pre, button, input, textarea, select, .code-copy-btn, .message-toolbar";
+  const TTS_SPEEDS = ["0.75", "1", "1.25", "1.5", "2", "3", "4"];
+
+  function isTtsBlockedNode(node) {
+    const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    return !!el?.closest(TTS_BLOCK_SELECTOR);
+  }
+
+  function splitReadableText(text) {
+    const parts = [];
+    const re = /[^。！？!?；;\n]+[。！？!?；;]?[\s\n]*/g;
+    let match;
+    while ((match = re.exec(text)) !== null) {
+      const part = match[0];
+      if (part.trim()) parts.push(part);
+    }
+    if (parts.length === 0 && text.trim()) parts.push(text);
+    return parts;
+  }
+
+  function decorateReadableContent(container, messageId) {
+    const segments = [];
+    const textNodes = [];
+    const walker = document.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          if (isTtsBlockedNode(node)) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        },
+      },
+    );
+    while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+    for (const node of textNodes) {
+      const parts = splitReadableText(node.nodeValue);
+      if (parts.length === 0) continue;
+      const fragment = document.createDocumentFragment();
+      for (const part of parts) {
+        if (!part.trim()) {
+          fragment.appendChild(document.createTextNode(part));
+          continue;
+        }
+        const index = segments.length;
+        const span = document.createElement("span");
+        span.className = "tts-segment";
+        span.dataset.ttsMessageId = messageId;
+        span.dataset.ttsIndex = String(index);
+        span.textContent = part;
+        span.addEventListener("click", (event) => {
+          if (!ttsState.active || ttsState.messageId !== messageId) return;
+          event.preventDefault();
+          jumpToTtsSegment(index, { autoFollow: true });
+        });
+        fragment.appendChild(span);
+        segments.push({ id: `${messageId}-${index}`, index, text: part.trim(), el: span });
+      }
+      node.parentNode?.replaceChild(fragment, node);
+    }
+    return segments;
+  }
+
+  function ttsTextSnippet(text, max = 90) {
+    const normalized = String(text || "").replace(/\s+/g, " ").trim();
+    return normalized.length > max ? `${normalized.slice(0, max)}...` : normalized;
+  }
+
+  function setTtsStatus(text) {
+    if (ttsCurrentText) ttsCurrentText.textContent = text || "";
+  }
+
+  function setTtsActiveMessage(messageEl, active) {
+    document.querySelectorAll(".msg-assistant.tts-reading-active").forEach(el => {
+      if (el !== messageEl) el.classList.remove("tts-reading-active");
+    });
+    if (messageEl) messageEl.classList.toggle("tts-reading-active", !!active);
+  }
+
+  function updateTtsPlayer() {
+    if (!ttsPlayer || !ttsMeta || !ttsProgress) return;
+    if (!ttsState.active || ttsState.segments.length === 0) {
+      ttsPlayer.classList.add("hidden");
+      return;
+    }
+    ttsPlayer.classList.remove("hidden");
+    const total = ttsState.segments.length;
+    const current = ttsState.segments[ttsState.index];
+    ttsMeta.textContent = `第 ${ttsState.index + 1} / ${total} 句 · ${ttsState.speed}x`;
+    if (ttsPlayPause) ttsPlayPause.textContent = ttsState.playing ? "Pause" : "Play";
+    if (ttsSpeed) ttsSpeed.value = String(ttsState.speed);
+    const duration = Number.isFinite(ttsAudio.duration) && ttsAudio.duration > 0 ? ttsAudio.duration : 0;
+    const localProgress = duration ? Math.min(Math.max(ttsAudio.currentTime / duration, 0), 1) : 0;
+    const globalProgress = total <= 0 ? 0 : ((ttsState.index + localProgress) / total) * 1000;
+    ttsProgress.value = String(Math.min(1000, Math.max(0, Math.round(globalProgress))));
+    setTtsStatus(current ? `正在读：${ttsTextSnippet(current.text, 120)}` : "");
+  }
+
+  function highlightTtsSegment() {
+    const current = ttsState.segments[ttsState.index];
+    for (const segment of ttsState.segments) {
+      segment.el.classList.toggle("reading-current", segment.index === ttsState.index);
+      segment.el.classList.toggle("reading-done", segment.index < ttsState.index);
+    }
+    if (current && ttsState.autoFollow) {
+      ttsState.programmaticScroll = true;
+      current.el.scrollIntoView({ block: "center", behavior: "smooth" });
+      setTimeout(() => { ttsState.programmaticScroll = false; }, 500);
+    }
+    updateTtsPlayer();
+  }
+
+  function stopTtsPlayback({ keepPlayer = false } = {}) {
+    if (ttsState.abortController) {
+      ttsState.abortController.abort();
+      ttsState.abortController = null;
+    }
+    ttsAudio.pause();
+    ttsAudio.removeAttribute("src");
+    if (ttsState.objectUrl) {
+      URL.revokeObjectURL(ttsState.objectUrl);
+      ttsState.objectUrl = null;
+    }
+    if (!keepPlayer) {
+      for (const segment of ttsState.segments) {
+        segment.el.classList.remove("reading-current", "reading-done");
+      }
+      setTtsActiveMessage(ttsState.messageEl, false);
+      ttsState.active = false;
+      ttsState.playing = false;
+      ttsState.messageId = null;
+      ttsState.messageEl = null;
+      ttsState.segments = [];
+      ttsState.index = 0;
+      updateTtsPlayer();
+    }
+  }
+
+  async function fetchTtsBlob(segment) {
+    if (!segment?.text) throw new Error("Empty TTS segment");
+    if (ttsState.cache.has(segment.id)) return ttsState.cache.get(segment.id);
+    if (ttsState.pending.has(segment.id)) return ttsState.pending.get(segment.id);
+    const promise = fetch("/api/tts/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: segment.text }),
+    }).then(async (res) => {
+      if (!res.ok) {
+        let msg = `${res.status} ${res.statusText}`;
+        try {
+          const data = await res.json();
+          if (data?.error) msg = data.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      return res.blob();
+    }).then((blob) => {
+      ttsState.cache.set(segment.id, blob);
+      return blob;
+    }).finally(() => {
+      ttsState.pending.delete(segment.id);
+    });
+    ttsState.pending.set(segment.id, promise);
+    return promise;
+  }
+
+  function prefetchTtsSegments(startIndex) {
+    for (let i = startIndex; i < Math.min(ttsState.segments.length, startIndex + 3); i++) {
+      fetchTtsBlob(ttsState.segments[i]).catch((err) => {
+        console.warn("TTS prefetch failed:", err.message);
+      });
+    }
+  }
+
+  async function playCurrentTtsSegment() {
+    const segment = ttsState.segments[ttsState.index];
+    if (!segment) return;
+    highlightTtsSegment();
+    setTtsStatus(`生成语音：${ttsTextSnippet(segment.text, 100)}`);
+    let controller = null;
+    try {
+      controller = new AbortController();
+      ttsState.abortController = controller;
+      const blob = await fetchTtsBlob(segment);
+      if (controller.signal.aborted || !ttsState.active || ttsState.segments[ttsState.index]?.id !== segment.id) return;
+      if (ttsState.objectUrl) URL.revokeObjectURL(ttsState.objectUrl);
+      ttsState.objectUrl = URL.createObjectURL(blob);
+      ttsAudio.src = ttsState.objectUrl;
+      ttsAudio.playbackRate = ttsState.speed;
+      ttsState.playing = true;
+      updateTtsPlayer();
+      await ttsAudio.play();
+      prefetchTtsSegments(ttsState.index + 1);
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      console.error("TTS playback failed:", err);
+      ttsState.playing = false;
+      updateTtsPlayer();
+      setTtsStatus(`朗读失败：${err.message}`);
+    } finally {
+      if (controller && ttsState.abortController === controller) ttsState.abortController = null;
+    }
+  }
+
+  function jumpToTtsSegment(index, { autoFollow = false } = {}) {
+    if (!ttsState.active || ttsState.segments.length === 0) return;
+    const bounded = Math.min(Math.max(index, 0), ttsState.segments.length - 1);
+    ttsState.index = bounded;
+    ttsState.autoFollow = autoFollow || ttsState.autoFollow;
+    stopTtsPlayback({ keepPlayer: true });
+    ttsState.active = true;
+    ttsState.playing = true;
+    setTtsActiveMessage(ttsState.messageEl, true);
+    playCurrentTtsSegment();
+  }
+
+  function startTtsFromSegments(context, startIndex = 0) {
+    if (!context?.segments?.length) return;
+    stopTtsPlayback();
+    ttsState.active = true;
+    ttsState.playing = true;
+    ttsState.messageId = context.messageId;
+    ttsState.messageEl = context.messageEl;
+    ttsState.segments = context.segments;
+    ttsState.index = Math.min(Math.max(startIndex, 0), context.segments.length - 1);
+    ttsState.autoFollow = true;
+    setTtsActiveMessage(context.messageEl, true);
+    playCurrentTtsSegment();
+  }
+
+  function seekTtsProgress(value) {
+    if (!ttsState.active || ttsState.segments.length === 0) return;
+    const pct = Math.min(Math.max(Number(value) || 0, 0), 1000) / 1000;
+    const index = Math.min(ttsState.segments.length - 1, Math.floor(pct * ttsState.segments.length));
+    jumpToTtsSegment(index, { autoFollow: true });
+  }
+
+  function initTtsControls() {
+    if (!ttsPlayer) return;
+    if (ttsSpeed) {
+      ttsSpeed.innerHTML = TTS_SPEEDS.map(speed => `<option value="${speed}">${speed}x</option>`).join("");
+      ttsSpeed.value = String(ttsState.speed);
+      ttsSpeed.addEventListener("change", () => {
+        ttsState.speed = Number(ttsSpeed.value) || 1;
+        localStorage.setItem("ttsSpeed", String(ttsState.speed));
+        ttsAudio.playbackRate = ttsState.speed;
+        updateTtsPlayer();
+      });
+    }
+    ttsPlayPause?.addEventListener("click", async () => {
+      if (!ttsState.active) return;
+      if (ttsAudio.paused) {
+        ttsState.playing = true;
+        ttsAudio.playbackRate = ttsState.speed;
+        await ttsAudio.play().catch((err) => setTtsStatus(`朗读失败：${err.message}`));
+      } else {
+        ttsState.playing = false;
+        ttsAudio.pause();
+      }
+      updateTtsPlayer();
+    });
+    ttsStop?.addEventListener("click", () => stopTtsPlayback());
+    ttsFollow?.addEventListener("click", () => {
+      ttsState.autoFollow = true;
+      highlightTtsSegment();
+    });
+    ttsProgress?.addEventListener("change", () => seekTtsProgress(ttsProgress.value));
+    ttsProgress?.addEventListener("pointerup", () => seekTtsProgress(ttsProgress.value));
+    ttsAudio.addEventListener("timeupdate", updateTtsPlayer);
+    ttsAudio.addEventListener("loadedmetadata", updateTtsPlayer);
+    ttsAudio.addEventListener("ended", () => {
+      if (!ttsState.active) return;
+      if (ttsState.index + 1 < ttsState.segments.length) {
+        jumpToTtsSegment(ttsState.index + 1);
+      } else {
+        ttsState.playing = false;
+        setTtsStatus("朗读完成");
+        updateTtsPlayer();
+      }
+    });
+    messagesEl?.addEventListener("scroll", () => {
+      if (ttsState.active && !ttsState.programmaticScroll) {
+        ttsState.autoFollow = false;
+      }
+    }, { passive: true });
+  }
+
+  initTtsControls();
 
   // ---- Theme ----
   function isDarkByTime() {
@@ -386,17 +768,17 @@
 
   let chatDefaults = {
     defaultTool: "codex",
-    codexModel: "gpt-5.4",
+    codexModel: "gpt-5.5",
     claudeModel: "opus[1m]",
     namingTool: "codex",
     namingModel: "gpt-5.4-mini",
   };
   let automationDefaults = {
     workflowTool: "codex",
-    workflowModel: "gpt-5.4",
+    workflowModel: "gpt-5.5",
     workflowForceModel: false,
     sessionMessageTool: "inherit",
-    sessionMessageModel: "gpt-5.4",
+    sessionMessageModel: "gpt-5.5",
     sessionMessageForceModel: false,
   };
   let automationOverrides = {
@@ -570,6 +952,10 @@
   }
 
   function handleWsMessage(msg) {
+    if (Number.isFinite(Number(msg.serverTime))) {
+      serverClockOffsetMs = Date.now() - Number(msg.serverTime);
+    }
+
     switch (msg.type) {
       case "sessions":
         // Filter: hidden → workflow engine sessions; archived → includes disposable task runs
@@ -661,6 +1047,9 @@
 
       case "event":
         if (msg.event) {
+          if (msg.event.type === "message" && msg.event.role === "assistant") {
+            msg.event.clientReceivedAt = Date.now();
+          }
           currentHistory.push(msg.event);
           renderEvent(msg.event, true);
           renderQueuedFollowUps();
@@ -835,14 +1224,14 @@
     msgInput.disabled = !hasSession;
     // Keep Send available while running, but queue follow-ups instead of interrupting.
     sendBtn.style.display = "";
-    sendBtn.disabled = !hasSession;
+    sendBtn.disabled = !hasSession || isUploadingAttachment;
     sendBtn.title = isRunning ? "Queue follow-up" : "Send";
     cancelBtn.style.display = isRunning && hasSession ? "flex" : "none";
     msgInput.placeholder = isRunning ? "Queue a follow-up, correction, or hint..." : "Message...";
-    imgBtn.disabled = !hasSession;
-    inlineToolSelect.disabled = !hasSession;
-    inlineModelSelect.disabled = !hasSession;
-    thinkingToggle.disabled = !hasSession;
+    imgBtn.disabled = !hasSession || isUploadingAttachment;
+    inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
+    inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
+    thinkingToggle.disabled = !hasSession || isUploadingAttachment;
     quickReplies.style.display = hasSession && !isRunning ? "flex" : "none";
   }
 
@@ -1194,9 +1583,12 @@
     } else {
       const div = document.createElement("div");
       div.className = "msg-assistant md-content";
+      const messageId = evt.id || `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       const messageAttachments = Array.isArray(evt.attachments) && evt.attachments.length > 0
         ? evt.attachments
         : evt.images || [];
+      const timestampNode = createAssistantTimestamp(evt);
+      if (timestampNode) div.appendChild(timestampNode);
       if (messageAttachments.length > 0) {
         const attachmentWrap = document.createElement("div");
         attachmentWrap.className = "msg-images";
@@ -1206,13 +1598,21 @@
         }
         div.appendChild(attachmentWrap);
       }
+      let ttsSegments = [];
       if (evt.content) {
         const contentWrap = document.createElement("div");
         contentWrap.innerHTML = marked.parse(evt.content);
         addCopyButtons(contentWrap);
+        ttsSegments = decorateReadableContent(contentWrap, messageId);
         div.appendChild(contentWrap);
       }
-      div.appendChild(createMessageToolbar(messageText));
+      div.appendChild(createMessageToolbar(messageText, {
+        ttsContext: {
+          messageId,
+          messageEl: div,
+          segments: ttsSegments,
+        },
+      }));
       messagesInner.appendChild(div);
     }
   }
@@ -1317,105 +1717,40 @@
     )
       return;
     const div = document.createElement("div");
-    div.className = "msg-system";
-    div.textContent = c;
+    const isError = evt.severity === "error" || /^(error|process error):/i.test(c);
+    div.className = `msg-system${isError ? " msg-system-error" : ""}`;
+
+    const text = document.createElement("span");
+    text.textContent = c;
+    div.appendChild(text);
+
+    if (isError && evt.canCompact) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "compact-btn";
+      btn.textContent = "Compact context";
+      btn.title = "Create a compacted continuation session from this conversation";
+      btn.addEventListener("click", () => {
+        if (!currentSessionId) return;
+        btn.disabled = true;
+        btn.textContent = "Compacting...";
+        wsSend({ action: "compact" });
+      });
+      div.appendChild(btn);
+    }
     messagesInner.appendChild(div);
   }
 
-  const CONTEXT_WINDOW = 200000; // claude-sonnet context window
-  const CONTEXT_DANGER_THRESHOLD = 0.85; // header danger threshold
-
-  function fmtTok(n) {
-    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-    if (n >= 10000) return Math.round(n / 1000) + "k";
-    if (n >= 1000) return (n / 1000).toFixed(1) + "k";
-    return String(n);
-  }
-
-  function updateHeaderContext(input, output, cacheWrite, cacheRead) {
-    // Context fill = input + cacheCreation.
-    // cacheCreation accumulates the system prompt (first call) + all conversation history
-    // (each subsequent call), so it ≈ the total tokens sent on the most recent API call.
-    //
-    // cacheRead is NOT included: it's a cumulative count of how many times previously-cached
-    // content was re-read across ALL API calls in the run (e.g. system prompt re-read 9× for
-    // a task with 9 tool calls = 450k), so it always exceeds the 200k window and is meaningless
-    // for measuring context fill.
-    const contextTotal = input + cacheWrite;
-    const pct = Math.min(contextTotal / CONTEXT_WINDOW, 1);
-    const pctRounded = Math.round(pct * 100);
-
-    // Line 1: total context (what fills the window) + output
-    // Line 2: breakdown — new input this call vs accumulated cache
-    headerCtxDetail.textContent =
-      `ctx: ${fmtTok(contextTotal)}  out: ${fmtTok(output)}\nin: ${fmtTok(input)}  +c: ${fmtTok(cacheWrite)}`;
-
-    headerCtxFill.style.width = `${pct * 100}%`;
-    headerCtxFill.className = "header-ctx-fill" +
-      (pct >= CONTEXT_DANGER_THRESHOLD ? " danger" : pct >= 0.6 ? " warn" : "");
-
-    headerCtxPct.textContent = `${pctRounded}%`;
-    headerCtxPct.className = "header-ctx-pct" + (pct >= CONTEXT_DANGER_THRESHOLD ? " danger" : "");
-
-    if (pct >= CONTEXT_DANGER_THRESHOLD) {
-      headerCtxCompress.classList.add("visible");
-    } else {
-      headerCtxCompress.classList.remove("visible");
-    }
-    headerCtxClear.classList.add("visible");
-
-    // Shrink the left section to its content width, but never collapse to 0
-    headerLeft.style.flex = "0 0 auto";
-    headerTitle.style.flex = "";  // clear any stale inline style on h1
-    headerCtx.classList.add("visible");
-  }
-
-  function resetHeaderContext() {
-    headerCtx.classList.remove("visible");
-    headerCtxCompress.disabled = false;
-    headerCtxCompress.textContent = "Compress";
-    headerCtxClear.disabled = false;
-    headerCtxClear.textContent = "Clear";
-    headerLeft.style.flex = "";
-  }
-
-  headerCtxCompress.addEventListener("click", () => {
-    if (!currentSessionId) return;
-    wsSend({ action: "compact" });
-    headerCtxCompress.disabled = true;
-    headerCtxCompress.textContent = "Compressing…";
-  });
-
-  headerCtxClear.addEventListener("click", () => {
-    if (!currentSessionId) return;
-    const sess = sessions.find((s) => s.id === currentSessionId);
-    if (!sess) return;
-    if (!confirm("清空这个 Session？会创建一个全新的会话，AI 不会继承之前的对话内容。")) return;
-    headerCtxClear.disabled = true;
-    headerCtxClear.textContent = "Clearing…";
-    pendingClearedBanner = true;
-    wsSend({ action: "create", folder: sess.folder, tool: sess.tool || selectedTool, name: sess.name || "" });
-    const handler = (ev) => {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === "session" && msg.session) {
-        ws.removeEventListener("message", handler);
-        attachSession(msg.session.id, msg.session);
-        wsSend({ action: "list" });
-      }
-    };
-    ws.addEventListener("message", handler);
-  });
+  function resetHeaderContext() {}
 
   function renderUsage(evt) {
+    if (evt.display === false) return;
     const input = evt.inputTokens || 0;
     const output = evt.outputTokens || 0;
     const cacheWrite = evt.cacheCreationTokens || 0;
     // cacheRead excluded: it's cumulative across all API calls in the run, not per-call context
     const total = input + cacheWrite;
     sessionContextTotal = total;
-
-    updateHeaderContext(input, output, cacheWrite, evt.cacheReadTokens || 0);
 
     const div = document.createElement("div");
     div.className = "usage-info";
@@ -1843,14 +2178,16 @@
           scheduleOverrides: { ...(automationOverrides.scheduleOverrides || {}), ...(data.automationOverrides.scheduleOverrides || {}) },
         };
       }
-      if (data.folderOrder) {
+      if (Array.isArray(data.folderOrder)) {
         folderOrderList = data.folderOrder;
         localStorage.setItem("folderOrder", JSON.stringify(folderOrderList));
       }
-      if (data.collapsedFolders) {
+      if (data.collapsedFolders && typeof data.collapsedFolders === "object") {
         collapsedFolders = data.collapsedFolders;
         localStorage.setItem("collapsedFolders", JSON.stringify(collapsedFolders));
       }
+      rebuildKnownFolders();
+      renderSessionList();
     } catch {}
   }
 
@@ -2101,7 +2438,7 @@
     renderWorkflowOverrideCards();
     renderScheduleOverrideCards();
     await Promise.all([
-      populateSettingsModelSelect(automationChatCodexModel, "codex", chatDefaults.codexModel || "gpt-5.4"),
+      populateSettingsModelSelect(automationChatCodexModel, "codex", chatDefaults.codexModel || "gpt-5.5"),
       populateSettingsModelSelect(automationChatClaudeModel, "claude", chatDefaults.claudeModel || CLAUDE_DEFAULT_MODEL),
       populateSettingsModelSelect(
         automationChatNamingModel,
@@ -2111,14 +2448,14 @@
       populateSettingsModelSelect(
         automationWorkflowModel,
         automationWorkflowTool.value || automationDefaults.workflowTool || "codex",
-        automationDefaults.workflowModel || "gpt-5.4"
+        automationDefaults.workflowModel || "gpt-5.5"
       ),
       populateSettingsModelSelect(
         automationSessionMessageModel,
         automationSessionMessageTool.value && automationSessionMessageTool.value !== "inherit"
           ? automationSessionMessageTool.value
           : (chatDefaults.defaultTool || "codex"),
-        automationDefaults.sessionMessageModel || "gpt-5.4"
+        automationDefaults.sessionMessageModel || "gpt-5.5"
       ),
       hydrateWorkflowOverrideModelSelects(),
       hydrateScheduleOverrideModelSelects(),
@@ -2204,17 +2541,17 @@
     const patch = {
       chatDefaults: {
         defaultTool: automationChatTool.value || "codex",
-        codexModel: automationChatCodexModel.value.trim() || "gpt-5.4",
+        codexModel: automationChatCodexModel.value.trim() || "gpt-5.5",
         claudeModel: automationChatClaudeModel.value.trim() || "opus[1m]",
         namingTool: automationChatNamingTool.value || "codex",
         namingModel: automationChatNamingModel.value.trim() || "gpt-5.4-mini",
       },
       automationDefaults: {
         workflowTool: automationWorkflowTool.value || "codex",
-        workflowModel: automationWorkflowModel.value.trim() || "gpt-5.4",
+        workflowModel: automationWorkflowModel.value.trim() || "gpt-5.5",
         workflowForceModel: !!automationWorkflowForceModel.checked,
         sessionMessageTool: automationSessionMessageTool.value || "inherit",
-        sessionMessageModel: automationSessionMessageModel.value.trim() || "gpt-5.4",
+        sessionMessageModel: automationSessionMessageModel.value.trim() || "gpt-5.5",
         sessionMessageForceModel: !!automationSessionMessageForceModel.checked,
       },
       automationOverrides: {
@@ -2391,6 +2728,7 @@
   // ---- Session list ----
   // Persisted folder order for drag-to-reorder
   let folderOrderList = JSON.parse(localStorage.getItem("folderOrder") || "[]");
+  if (!Array.isArray(folderOrderList)) folderOrderList = [];
 
   function saveFolderOrder(order) {
     folderOrderList = order;
@@ -2409,6 +2747,7 @@
       throw new Error(message);
     }
     folderOrderList = folderOrderList.filter(f => f !== folder);
+    knownFolders.delete(folder);
     delete collapsedFolders[folder];
     localStorage.setItem("folderOrder", JSON.stringify(folderOrderList));
     localStorage.setItem("collapsedFolders", JSON.stringify(collapsedFolders));
@@ -2416,6 +2755,9 @@
 
   function rebuildKnownFolders() {
     knownFolders = new Set();
+    for (const folder of folderOrderList) {
+      if (folder) knownFolders.add(folder);
+    }
     for (const s of sessions) knownFolders.add(s.folder || "?");
     for (const s of archivedSessions) knownFolders.add(s.folder || "?");
   }
@@ -4375,11 +4717,11 @@
     headerTitle.textContent = displayName;
     currentQueuedMessages = Array.isArray(session?.queuedMessages) ? session.queuedMessages : [];
     msgInput.disabled = false;
-    sendBtn.disabled = false;
-    imgBtn.disabled = false;
-    inlineToolSelect.disabled = false;
-    inlineModelSelect.disabled = false;
-    thinkingToggle.disabled = false;
+    sendBtn.disabled = isUploadingAttachment;
+    imgBtn.disabled = isUploadingAttachment;
+    inlineToolSelect.disabled = isUploadingAttachment;
+    inlineModelSelect.disabled = isUploadingAttachment;
+    thinkingToggle.disabled = isUploadingAttachment;
 
     if (session?.tool && toolsList.some((t) => t.id === session.tool)) {
       inlineToolSelect.value = session.tool;
@@ -4592,6 +4934,76 @@
     });
   }
 
+  function setUploadProgressVisible(visible) {
+    uploadProgress?.classList.toggle("visible", !!visible);
+    if (!visible) {
+      if (uploadProgressFill) uploadProgressFill.style.width = "0%";
+      if (uploadProgressText) uploadProgressText.textContent = "Uploading...";
+    }
+  }
+
+  function updateUploadProgress(loadedBytes, totalBytes, filename) {
+    const total = Math.max(Number(totalBytes) || 0, 0);
+    const loaded = Math.min(Math.max(Number(loadedBytes) || 0, 0), total || Number(loadedBytes) || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    if (uploadProgressFill) uploadProgressFill.style.width = `${pct}%`;
+    if (uploadProgressText) {
+      const sizeText = total > 0
+        ? `${formatAttachmentSize(loaded)} / ${formatAttachmentSize(total)}`
+        : formatAttachmentSize(loaded);
+      uploadProgressText.textContent = `Uploading ${filename || "attachment"} · ${pct}% · ${sizeText}`;
+    }
+  }
+
+  function setAttachmentUploading(uploading) {
+    isUploadingAttachment = !!uploading;
+    const hasSession = !!currentSessionId;
+    sendBtn.disabled = !hasSession || isUploadingAttachment;
+    imgBtn.disabled = !hasSession || isUploadingAttachment;
+    inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
+    inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
+    thinkingToggle.disabled = !hasSession || isUploadingAttachment;
+    sendBtn.title = isUploadingAttachment ? "Uploading attachment..." : (sessionStatus === "running" ? "Queue follow-up" : "Send");
+  }
+
+  function getAttachmentUploadSize(attachment) {
+    if (attachment?.file && Number.isFinite(attachment.file.size)) return attachment.file.size;
+    if (attachment?.data) return Math.ceil((attachment.data.length * 3) / 4);
+    return 0;
+  }
+
+  function attachmentBody(attachment) {
+    if (attachment.file) return attachment.file;
+    if (attachment.data) return Uint8Array.from(atob(attachment.data), c => c.charCodeAt(0));
+    return null;
+  }
+
+  function uploadAttachment(attachment, progress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const url = `/api/attachments?name=${encodeURIComponent(attachment.originalName)}&mimeType=${encodeURIComponent(attachment.mimeType || "application/octet-stream")}&sessionId=${encodeURIComponent(currentSessionId)}`;
+      xhr.open("POST", url);
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          progress(event.loaded);
+        }
+      };
+      xhr.onload = () => {
+        const data = xhr.response || {};
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          reject(new Error(data.error || xhr.statusText || `HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading. If you are using Cloudflare, the file may exceed the proxy upload limit or the connection may have been interrupted."));
+      xhr.ontimeout = () => reject(new Error("Upload timed out"));
+      xhr.onabort = () => reject(new Error("Upload aborted"));
+      xhr.send(attachmentBody(attachment));
+    });
+  }
+
   imgBtn.addEventListener("click", () => imgFileInput.click());
   imgFileInput.addEventListener("change", () => {
     if (imgFileInput.files.length > 0) addAttachmentFiles(imgFileInput.files);
@@ -4624,35 +5036,51 @@
       const attachmentsToUpload = [...pendingAttachments];
       pendingAttachments = [];
       renderImagePreviews();
+      setAttachmentUploading(true);
+      setUploadProgressVisible(true);
+      const totalUploadBytes = attachmentsToUpload.reduce((sum, attachment) => sum + getAttachmentUploadSize(attachment), 0);
+      let completedUploadBytes = 0;
+      let uploadFailed = false;
       for (const attachment of attachmentsToUpload) {
         try {
-          const res = await fetch(
-            `/api/attachments?name=${encodeURIComponent(attachment.originalName)}&mimeType=${encodeURIComponent(attachment.mimeType || "application/octet-stream")}&sessionId=${encodeURIComponent(currentSessionId)}`,
-            { method: "POST", body: attachment.file || (attachment.data ? Uint8Array.from(atob(attachment.data), c => c.charCodeAt(0)) : null) }
-          );
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            alert(`Upload failed: ${err.error || res.statusText}`);
-            continue;
-          }
-          const data = await res.json();
+          const attachmentSize = getAttachmentUploadSize(attachment);
+          updateUploadProgress(completedUploadBytes, totalUploadBytes, attachment.originalName);
+          const data = await uploadAttachment(attachment, (loaded) => {
+            updateUploadProgress(completedUploadBytes + loaded, totalUploadBytes, attachment.originalName);
+          });
+          completedUploadBytes += attachmentSize;
+          updateUploadProgress(completedUploadBytes, totalUploadBytes, attachment.originalName);
           uploadedAttachments.push({
             filename: data.filename,
             originalName: data.originalName || attachment.originalName,
             mimeType: data.mimeType || attachment.mimeType,
             sizeBytes: data.sizeBytes,
+            path: data.path,
             url: data.url,
             downloadUrl: data.downloadUrl,
             renderAs: attachment.renderAs || data.renderAs || "file",
           });
         } catch (e) {
           alert(`Upload failed: ${e.message}`);
+          uploadFailed = true;
+          break;
         }
+      }
+      setAttachmentUploading(false);
+      setUploadProgressVisible(false);
+      if (uploadFailed) {
+        pendingAttachments = [...attachmentsToUpload, ...pendingAttachments];
+        renderImagePreviews();
+        return;
       }
     }
 
-    const msg = { action: "send", text: text || "(attachment)" };
-    if (currentSessionId) sessionLastMessage[currentSessionId] = text || "(attachment)";
+    const attachmentPathLines = uploadedAttachments
+      .filter((attachment) => attachment.path)
+      .map((attachment) => `[Attached ${attachment.mimeType?.startsWith("image/") ? "image" : "file"}: ${attachment.originalName || attachment.filename || "attachment"} -> ${attachment.path}]`);
+    const messageText = [text, ...attachmentPathLines].filter(Boolean).join("\n\n") || "(attachment)";
+    const msg = { action: "send", text: messageText };
+    if (currentSessionId) sessionLastMessage[currentSessionId] = messageText;
     if (selectedTool) msg.tool = selectedTool;
     msg.model = selectedModel;
     msg.thinking = thinkingEnabled;
@@ -4759,8 +5187,14 @@
   });
 
   sendBtn.addEventListener("click", sendMessage);
+  function isTouchKeyboardContext() {
+    const coarsePointer = window.matchMedia?.("(pointer: coarse)")?.matches;
+    const noHover = window.matchMedia?.("(hover: none)")?.matches;
+    return Boolean(coarsePointer && noHover);
+  }
+
   msgInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isTouchKeyboardContext()) {
       e.preventDefault();
       sendMessage();
     }
@@ -5325,7 +5759,7 @@
     populateSettingsModelSelect(
       automationWorkflowModel,
       automationWorkflowTool.value || "codex",
-      automationWorkflowModel.value || automationDefaults.workflowModel || "gpt-5.4"
+      automationWorkflowModel.value || automationDefaults.workflowModel || "gpt-5.5"
     ).catch(() => {});
   });
   automationSessionMessageTool.addEventListener("change", function () {
@@ -5335,7 +5769,7 @@
     populateSettingsModelSelect(
       automationSessionMessageModel,
       toolId,
-      automationSessionMessageModel.value || automationDefaults.sessionMessageModel || "gpt-5.4"
+      automationSessionMessageModel.value || automationDefaults.sessionMessageModel || "gpt-5.5"
     ).catch(() => {});
   });
   workflowOverrideList.addEventListener("change", function (e) {
