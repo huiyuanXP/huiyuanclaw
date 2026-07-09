@@ -25,7 +25,7 @@ Use this skill for local media STT and content extraction. It is adapted from th
 - Gate for `large-v3`: benchmark speed must be `>= 3.0x` realtime, meaning transcription time is no more than one third of media duration.
 - If `large-v3` is missing, cannot load, or benchmarks below `3.0x`, use `small` by default for Chinese and general daily recordings.
 - Use `tiny` only for quick smoke tests or when speed matters more than accuracy.
-- Current known RemoteLab machine profile: CPU-only faster-whisper is available via Hermes venv; cached models may be only `tiny` and `small`. Always verify with a benchmark before claiming a larger model is usable.
+- Current known RemoteLab machine profile: CPU-only faster-whisper is available via Hermes venv. `large-v3` is cached locally, but full-file benchmark on 2026-07-09 reached only `1.77x` realtime, below the `3.0x` gate. Keep `small` as the default unless a new benchmark on representative media proves `large-v3` is fast enough.
 
 Benchmark a model on the first 60 seconds:
 
@@ -34,6 +34,12 @@ Benchmark a model on the first 60 seconds:
 ```
 
 If the command fails or speed is below `3x`, do not use `large-v3` for the full file.
+
+If the 60-second sample barely passes, benchmark the full representative file with a fast decoding setting before changing the default:
+
+```bash
+/home/ally/.hermes/hermes-agent/venv/bin/python skills/audio-video-transcript/scripts/transcribe_media.py MEDIA_PATH --model large-v3 --language zh --benchmark-only --beam-size 1 --min-speed 3
+```
 
 For the latest benchmark snapshot on this machine, read [references/benchmark-2026-07-09.md](references/benchmark-2026-07-09.md).
 
