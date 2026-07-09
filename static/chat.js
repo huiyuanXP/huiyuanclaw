@@ -5095,8 +5095,14 @@
   });
 
   sendBtn.addEventListener("click", sendMessage);
+  function isTouchKeyboardContext() {
+    const coarsePointer = window.matchMedia?.("(pointer: coarse)")?.matches;
+    const noHover = window.matchMedia?.("(hover: none)")?.matches;
+    return Boolean(coarsePointer && noHover);
+  }
+
   msgInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !isTouchKeyboardContext()) {
       e.preventDefault();
       sendMessage();
     }
