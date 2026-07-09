@@ -123,6 +123,9 @@
   const imgBtn = document.getElementById("imgBtn");
   const imgFileInput = document.getElementById("imgFileInput");
   const imgPreviewStrip = document.getElementById("imgPreviewStrip");
+  const uploadProgress = document.getElementById("uploadProgress");
+  const uploadProgressFill = document.getElementById("uploadProgressFill");
+  const uploadProgressText = document.getElementById("uploadProgressText");
   const inlineToolSelect = document.getElementById("inlineToolSelect");
   const inlineModelSelect = document.getElementById("inlineModelSelect");
   const thinkingToggle = document.getElementById("thinkingToggle");
@@ -155,6 +158,7 @@
   let showArchived = false;
   let currentHistory = []; // raw events for current session (used by Recover)
   let currentQueuedMessages = [];
+  let isUploadingAttachment = false;
   let sessionContextTotal = 0; // latest total context tokens (input + cache)
   let pendingSummary = new Set(); // sessionIds awaiting summary generation
   let currentTaskDetailId = null; // currently viewed task in main content area
@@ -1162,14 +1166,14 @@
     msgInput.disabled = !hasSession;
     // Keep Send available while running, but queue follow-ups instead of interrupting.
     sendBtn.style.display = "";
-    sendBtn.disabled = !hasSession;
+    sendBtn.disabled = !hasSession || isUploadingAttachment;
     sendBtn.title = isRunning ? "Queue follow-up" : "Send";
     cancelBtn.style.display = isRunning && hasSession ? "flex" : "none";
     msgInput.placeholder = isRunning ? "Queue a follow-up, correction, or hint..." : "Message...";
-    imgBtn.disabled = !hasSession;
-    inlineToolSelect.disabled = !hasSession;
-    inlineModelSelect.disabled = !hasSession;
-    thinkingToggle.disabled = !hasSession;
+    imgBtn.disabled = !hasSession || isUploadingAttachment;
+    inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
+    inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
+    thinkingToggle.disabled = !hasSession || isUploadingAttachment;
     quickReplies.style.display = hasSession && !isRunning ? "flex" : "none";
   }
 
@@ -2748,6 +2752,7 @@
       throw new Error(message);
     }
     folderOrderList = folderOrderList.filter(f => f !== folder);
+    knownFolders.delete(folder);
     delete collapsedFolders[folder];
     localStorage.setItem("folderOrder", JSON.stringify(folderOrderList));
     localStorage.setItem("collapsedFolders", JSON.stringify(collapsedFolders));
@@ -4717,11 +4722,11 @@
     headerTitle.textContent = displayName;
     currentQueuedMessages = Array.isArray(session?.queuedMessages) ? session.queuedMessages : [];
     msgInput.disabled = false;
-    sendBtn.disabled = false;
-    imgBtn.disabled = false;
-    inlineToolSelect.disabled = false;
-    inlineModelSelect.disabled = false;
-    thinkingToggle.disabled = false;
+    sendBtn.disabled = isUploadingAttachment;
+    imgBtn.disabled = isUploadingAttachment;
+    inlineToolSelect.disabled = isUploadingAttachment;
+    inlineModelSelect.disabled = isUploadingAttachment;
+    thinkingToggle.disabled = isUploadingAttachment;
 
     if (session?.tool && toolsList.some((t) => t.id === session.tool)) {
       inlineToolSelect.value = session.tool;
@@ -4934,6 +4939,76 @@
     });
   }
 
+  function setUploadProgressVisible(visible) {
+    uploadProgress?.classList.toggle("visible", !!visible);
+    if (!visible) {
+      if (uploadProgressFill) uploadProgressFill.style.width = "0%";
+      if (uploadProgressText) uploadProgressText.textContent = "Uploading...";
+    }
+  }
+
+  function updateUploadProgress(loadedBytes, totalBytes, filename) {
+    const total = Math.max(Number(totalBytes) || 0, 0);
+    const loaded = Math.min(Math.max(Number(loadedBytes) || 0, 0), total || Number(loadedBytes) || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+    if (uploadProgressFill) uploadProgressFill.style.width = `${pct}%`;
+    if (uploadProgressText) {
+      const sizeText = total > 0
+        ? `${formatAttachmentSize(loaded)} / ${formatAttachmentSize(total)}`
+        : formatAttachmentSize(loaded);
+      uploadProgressText.textContent = `Uploading ${filename || "attachment"} · ${pct}% · ${sizeText}`;
+    }
+  }
+
+  function setAttachmentUploading(uploading) {
+    isUploadingAttachment = !!uploading;
+    const hasSession = !!currentSessionId;
+    sendBtn.disabled = !hasSession || isUploadingAttachment;
+    imgBtn.disabled = !hasSession || isUploadingAttachment;
+    inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
+    inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
+    thinkingToggle.disabled = !hasSession || isUploadingAttachment;
+    sendBtn.title = isUploadingAttachment ? "Uploading attachment..." : (sessionStatus === "running" ? "Queue follow-up" : "Send");
+  }
+
+  function getAttachmentUploadSize(attachment) {
+    if (attachment?.file && Number.isFinite(attachment.file.size)) return attachment.file.size;
+    if (attachment?.data) return Math.ceil((attachment.data.length * 3) / 4);
+    return 0;
+  }
+
+  function attachmentBody(attachment) {
+    if (attachment.file) return attachment.file;
+    if (attachment.data) return Uint8Array.from(atob(attachment.data), c => c.charCodeAt(0));
+    return null;
+  }
+
+  function uploadAttachment(attachment, progress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const url = `/api/attachments?name=${encodeURIComponent(attachment.originalName)}&mimeType=${encodeURIComponent(attachment.mimeType || "application/octet-stream")}&sessionId=${encodeURIComponent(currentSessionId)}`;
+      xhr.open("POST", url);
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          progress(event.loaded);
+        }
+      };
+      xhr.onload = () => {
+        const data = xhr.response || {};
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data);
+        } else {
+          reject(new Error(data.error || xhr.statusText || `HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Network error while uploading. If you are using Cloudflare, the file may exceed the proxy upload limit or the connection may have been interrupted."));
+      xhr.ontimeout = () => reject(new Error("Upload timed out"));
+      xhr.onabort = () => reject(new Error("Upload aborted"));
+      xhr.send(attachmentBody(attachment));
+    });
+  }
+
   imgBtn.addEventListener("click", () => imgFileInput.click());
   imgFileInput.addEventListener("change", () => {
     if (imgFileInput.files.length > 0) addAttachmentFiles(imgFileInput.files);
@@ -4966,18 +5041,20 @@
       const attachmentsToUpload = [...pendingAttachments];
       pendingAttachments = [];
       renderImagePreviews();
+      setAttachmentUploading(true);
+      setUploadProgressVisible(true);
+      const totalUploadBytes = attachmentsToUpload.reduce((sum, attachment) => sum + getAttachmentUploadSize(attachment), 0);
+      let completedUploadBytes = 0;
+      let uploadFailed = false;
       for (const attachment of attachmentsToUpload) {
         try {
-          const res = await fetch(
-            `/api/attachments?name=${encodeURIComponent(attachment.originalName)}&mimeType=${encodeURIComponent(attachment.mimeType || "application/octet-stream")}&sessionId=${encodeURIComponent(currentSessionId)}`,
-            { method: "POST", body: attachment.file || (attachment.data ? Uint8Array.from(atob(attachment.data), c => c.charCodeAt(0)) : null) }
-          );
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            alert(`Upload failed: ${err.error || res.statusText}`);
-            continue;
-          }
-          const data = await res.json();
+          const attachmentSize = getAttachmentUploadSize(attachment);
+          updateUploadProgress(completedUploadBytes, totalUploadBytes, attachment.originalName);
+          const data = await uploadAttachment(attachment, (loaded) => {
+            updateUploadProgress(completedUploadBytes + loaded, totalUploadBytes, attachment.originalName);
+          });
+          completedUploadBytes += attachmentSize;
+          updateUploadProgress(completedUploadBytes, totalUploadBytes, attachment.originalName);
           uploadedAttachments.push({
             filename: data.filename,
             originalName: data.originalName || attachment.originalName,
@@ -4989,7 +5066,16 @@
           });
         } catch (e) {
           alert(`Upload failed: ${e.message}`);
+          uploadFailed = true;
+          break;
         }
+      }
+      setAttachmentUploading(false);
+      setUploadProgressVisible(false);
+      if (uploadFailed) {
+        pendingAttachments = [...attachmentsToUpload, ...pendingAttachments];
+        renderImagePreviews();
+        return;
       }
     }
 

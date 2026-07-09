@@ -1,4 +1,4 @@
-import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync, createReadStream } from 'fs';
+import { existsSync, statSync, readdirSync, readFileSync, mkdirSync, writeFileSync, renameSync, createReadStream, createWriteStream, unlinkSync } from 'fs';
 import { spawn, execFile } from 'child_process';
 import { promisify } from 'util';
 import { readdir, stat } from 'fs/promises';
@@ -22,13 +22,18 @@ import { listReports, getReport, getReportHtml, createReport, markAsRead, delete
 import { getModelsForTool } from './models.mjs';
 import { initTaskManager, createTask, getTask, listTasks, updateTask, deleteTask } from './task-manager.mjs';
 import { getTtsStatus, synthesizeSpeech } from './tts.mjs';
-import { readBody, readBodyBinary } from '../lib/utils.mjs';
+import { readBody } from '../lib/utils.mjs';
 import {
   getClientIp, isRateLimited, recordFailedAttempt, clearFailedAttempts,
   setSecurityHeaders, generateNonce, requireAuth,
 } from './middleware.mjs';
 
 const DEFAULT_TOOL = 'codex';
+const DEFAULT_ATTACHMENT_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB
+const ATTACHMENT_UPLOAD_MAX_BYTES = Number.parseInt(
+  process.env.REMOTELAB_ATTACHMENT_MAX_BYTES || `${DEFAULT_ATTACHMENT_UPLOAD_MAX_BYTES}`,
+  10,
+);
 const DEFAULT_REPORT_WHITELIST = [
   join(homedir(), 'DailyNews'),
   join(homedir(), 'RLOrchestrator'),
@@ -55,6 +60,69 @@ function isLoopbackRequest(req) {
   return remote === '127.0.0.1'
     || remote === '::1'
     || remote === '::ffff:127.0.0.1';
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return 'unknown size';
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function saveUploadStream(req, targetPath, maxBytes) {
+  return new Promise((resolvePromise, reject) => {
+    const tempPath = `${targetPath}.${randomBytes(6).toString('hex')}.uploading`;
+    const out = createWriteStream(tempPath, { flags: 'wx' });
+    let size = 0;
+    let settled = false;
+
+    const cleanupTemp = () => {
+      try { if (existsSync(tempPath)) unlinkSync(tempPath); } catch {}
+    };
+
+    const finishReject = (error) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      cleanupTemp();
+      reject(error);
+    };
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        finishReject(Object.assign(new Error('Request body too large'), { code: 'BODY_TOO_LARGE', size }));
+        req.destroy();
+        return;
+      }
+      if (!out.write(chunk)) req.pause();
+    });
+
+    out.on('drain', () => {
+      if (!settled) req.resume();
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      out.end();
+    });
+
+    req.on('error', finishReject);
+    out.on('error', finishReject);
+    out.on('finish', () => {
+      if (settled) return;
+      try {
+        renameSync(tempPath, targetPath);
+        settled = true;
+        resolvePromise(size);
+      } catch (error) {
+        finishReject(error);
+      }
+    });
+  });
 }
 
 function mergePatch(base, patch) {
@@ -93,6 +161,20 @@ function listRegisteredWorkspaceFolders() {
   return folders;
 }
 
+function normalizeFolderKey(folder) {
+  if (typeof folder !== 'string') return '';
+  const trimmed = folder.trim();
+  if (!trimmed) return '';
+  const expanded = trimmed.startsWith('~')
+    ? join(homedir(), trimmed.slice(1))
+    : trimmed;
+  return resolve(expanded).replace(/\/+$/, '');
+}
+
+function sameFolderPath(a, b) {
+  return normalizeFolderKey(a) === normalizeFolderKey(b);
+}
+
 function deleteFolderUiState(folder) {
   let changed = false;
 
@@ -105,16 +187,20 @@ function deleteFolderUiState(folder) {
     }
 
     if (Array.isArray(data.folderOrder)) {
-      const nextOrder = data.folderOrder.filter((entry) => entry !== folder);
+      const nextOrder = data.folderOrder.filter((entry) => !sameFolderPath(entry, folder));
       if (nextOrder.length !== data.folderOrder.length) {
         data.folderOrder = nextOrder;
         changed = true;
       }
     }
 
-    if (data.collapsedFolders && typeof data.collapsedFolders === 'object' && data.collapsedFolders[folder] !== undefined) {
-      delete data.collapsedFolders[folder];
-      changed = true;
+    if (data.collapsedFolders && typeof data.collapsedFolders === 'object') {
+      for (const key of Object.keys(data.collapsedFolders)) {
+        if (sameFolderPath(key, folder)) {
+          delete data.collapsedFolders[key];
+          changed = true;
+        }
+      }
     }
 
     if (changed) {
@@ -132,9 +218,17 @@ function deleteFolderUiState(folder) {
       if (err.code !== 'ENOENT') console.warn('[router] Failed to parse quick replies:', err.message);
     }
 
-    if (quickReplies && typeof quickReplies === 'object' && quickReplies[folder] !== undefined) {
-      delete quickReplies[folder];
-      writeFileSync(QUICK_REPLIES_FILE, JSON.stringify(quickReplies, null, 2));
+    if (quickReplies && typeof quickReplies === 'object') {
+      let quickRepliesChanged = false;
+      for (const key of Object.keys(quickReplies)) {
+        if (sameFolderPath(key, folder)) {
+          delete quickReplies[key];
+          quickRepliesChanged = true;
+        }
+      }
+      if (quickRepliesChanged) {
+        writeFileSync(QUICK_REPLIES_FILE, JSON.stringify(quickReplies, null, 2));
+      }
     }
   } catch (err) {
     console.warn('[router] Failed to update quick replies during folder delete:', err.message);
@@ -988,7 +1082,7 @@ export async function handleRequest(req, res) {
   const folderMatch = pathname.match(/^\/api\/folders\/([^/]+)$/);
   if (folderMatch && req.method === 'DELETE') {
     const folderPath = decodeURIComponent(folderMatch[1]);
-    const folderSessions = listSessions().filter((session) => session.folder === folderPath);
+    const folderSessions = listSessions().filter((session) => sameFolderPath(session.folder, folderPath));
     for (const session of folderSessions) {
       deleteSession(session.id);
     }
@@ -1731,33 +1825,32 @@ export async function handleRequest(req, res) {
       return;
     }
 
-    let body;
     try {
-      body = await readBodyBinary(req, 52428800); // 50 MB limit
+      const sizeBytes = await saveUploadStream(req, targetPath, ATTACHMENT_UPLOAD_MAX_BYTES);
+      console.log(`[router] upload saved: ${resolvedTarget} (${sizeBytes} bytes)`);
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        path: resolvedTarget,
+        filename: safeName,
+        originalName: safeName,
+        mimeType: rawMimeType,
+        sizeBytes,
+        url: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}`,
+        downloadUrl: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}?download=1`,
+        renderAs: rawMimeType.startsWith('image/') ? 'image' : 'file',
+      }));
+      return;
     } catch (err) {
       if (err.code === 'BODY_TOO_LARGE') {
         res.writeHead(413, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'File too large (max 50 MB)' }));
+        res.end(JSON.stringify({
+          error: `File too large (max ${formatBytes(ATTACHMENT_UPLOAD_MAX_BYTES)})`,
+        }));
         return;
       }
       throw err;
     }
-
-    writeFileSync(targetPath, body);
-    console.log(`[router] upload saved: ${resolvedTarget} (${body.length} bytes)`);
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      path: resolvedTarget,
-      filename: safeName,
-      originalName: safeName,
-      mimeType: rawMimeType,
-      sizeBytes: body.length,
-      url: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}`,
-      downloadUrl: `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(safeName)}?download=1`,
-      renderAs: rawMimeType.startsWith('image/') ? 'image' : 'file',
-    }));
-    return;
   }
 
   const sessionAttachmentMatch = pathname.match(/^\/api\/sessions\/([a-f0-9]+)\/attachments\/([^/]+)$/);

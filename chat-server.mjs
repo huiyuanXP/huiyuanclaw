@@ -7,7 +7,7 @@ console.error = (...a) => _error(`[${_ts()}]`, ...a);
 console.warn  = (...a) => _warn(`[${_ts()}]`, ...a);
 
 import http from 'http';
-import { CHAT_PORT, SECURE_COOKIES } from './lib/config.mjs';
+import { CHAT_BIND_HOST, CHAT_PORT, SECURE_COOKIES } from './lib/config.mjs';
 import { handleRequest, recoverReportToWatchers } from './chat/router.mjs';
 import { attachWebSocket } from './chat/ws.mjs';
 import { killAll, broadcastRestart, recoverInterruptedSessions } from './chat/session-manager.mjs';
@@ -38,8 +38,8 @@ function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-server.listen(CHAT_PORT, '127.0.0.1', () => {
-  console.log(`Chat server listening on http://127.0.0.1:${CHAT_PORT}`);
+server.listen(CHAT_PORT, CHAT_BIND_HOST, () => {
+  console.log(`Chat server listening on http://${CHAT_BIND_HOST}:${CHAT_PORT}`);
   console.log(`Cookie mode: ${SECURE_COOKIES ? 'Secure (HTTPS)' : 'Non-secure (localhost)'}`);
 
   // Recover any sessions that were interrupted by a previous restart

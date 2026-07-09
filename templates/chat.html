@@ -1602,6 +1602,37 @@ body {
   border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0;
 }
 .img-preview-strip.has-images { display: flex; }
+.upload-progress {
+  display: none;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+.upload-progress.visible { display: flex; }
+.upload-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-tertiary);
+}
+.upload-progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text);
+  transition: width 0.12s ease;
+}
+.upload-progress-text {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .img-preview-item {
   position: relative; width: 56px; height: 56px; border-radius: 7px;
   overflow: hidden; flex-shrink: 0; border: 1px solid var(--border);
@@ -2750,6 +2781,10 @@ body {
       <div class="input-wrapper">
         <!-- Image preview inside wrapper -->
         <div class="img-preview-strip" id="imgPreviewStrip"></div>
+        <div class="upload-progress" id="uploadProgress">
+          <div class="upload-progress-bar"><div class="upload-progress-fill" id="uploadProgressFill"></div></div>
+          <div class="upload-progress-text" id="uploadProgressText">Uploading...</div>
+        </div>
         <div class="input-config-row">
           <select class="tool-select" id="inlineToolSelect" disabled></select>
           <select class="tool-select" id="inlineModelSelect" disabled></select>
