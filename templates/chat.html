@@ -2470,6 +2470,407 @@ body {
   .git-file-row { font-size: 12px; }
   .git-log-item { font-size: 12px; }
 }
+
+/* ---- UI refresh: workspace-first shell, compact tabs, managed composer ---- */
+:root {
+  --rl-teal: #1f7a72;
+  --rl-teal-soft: #dff2ef;
+  --rl-coral: #c45f3d;
+}
+
+.header {
+  background: var(--bg-secondary);
+}
+
+.sidebar-header h2 {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.15;
+}
+
+.sidebar-header h2 small {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.folder-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.folder-group-header {
+  min-height: 42px;
+  padding: 8px 8px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+}
+
+.folder-name {
+  font-weight: 700;
+}
+
+.folder-add-btn,
+.folder-del-btn {
+  opacity: 1;
+}
+
+.folder-add-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  min-width: 24px;
+  height: 24px;
+}
+
+.folder-group-header.collapsed {
+  border-bottom: none;
+}
+
+.session-tabs {
+  height: 38px;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 14px 0;
+  background: var(--bg);
+}
+
+.session-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: 7px 7px 0 0;
+  letter-spacing: 0;
+}
+
+.session-tab.active {
+  background: var(--bg-secondary);
+  border-color: var(--border);
+  border-bottom-color: var(--text);
+}
+
+.quick-replies-panel {
+  max-width: var(--content-max);
+  margin: 0 auto 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  overflow: hidden;
+}
+
+.quick-replies-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px 5px 10px;
+}
+
+.quick-replies-head strong {
+  color: var(--text-secondary);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.quick-manage-btn {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+.quick-replies-panel .quick-replies {
+  margin: 0;
+  max-width: none;
+  padding: 0 8px 8px;
+}
+
+.input-wrapper {
+  border-radius: 10px;
+}
+
+.input-config-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(96px, 0.85fr) minmax(120px, 1.15fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.config-control {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  padding: 2px 6px;
+}
+
+.config-control span {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.config-control .tool-select {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 3px 0;
+  color: var(--text);
+}
+
+.thinking-toggle {
+  min-height: 28px;
+  border-radius: 7px;
+  font-weight: 700;
+}
+
+.input-config-row .img-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 16px;
+}
+
+.input-config-row .reference-btn {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.send-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.send-btn {
+  width: auto;
+  min-width: 58px;
+  height: 34px;
+  border-radius: 999px;
+  padding: 0 13px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.send-btn.stop {
+  background: var(--error);
+  color: #fff;
+}
+
+.response-actions {
+  display: none;
+  gap: 4px;
+}
+
+.response-actions.visible {
+  display: flex;
+}
+
+.response-action-btn {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  min-height: 26px;
+  padding: 0 8px;
+}
+
+.response-action-btn.danger {
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+  color: var(--error);
+}
+
+.running-note {
+  display: none;
+  padding: 0 12px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.running-note.visible {
+  display: block;
+}
+
+.quick-reply-modal {
+  max-width: 620px;
+}
+
+.reference-modal {
+  max-width: 480px;
+}
+
+.reference-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reference-option {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.reference-option:hover {
+  background: var(--bg-tertiary);
+}
+
+.reference-option span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.quick-manager-add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.quick-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(52dvh, 420px);
+  overflow: auto;
+}
+
+.quick-manager-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.quick-manager-row input {
+  margin: 0;
+}
+
+.quick-manager-btn {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.quick-manager-btn.danger {
+  color: var(--error);
+}
+
+.message-toolbar {
+  flex-wrap: wrap;
+}
+
+.message-more-panel {
+  display: none;
+  flex-basis: 100%;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.message-more-panel.open {
+  display: flex;
+}
+
+@media (max-width: 600px) {
+  .input-area {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .quick-replies-panel {
+    margin-bottom: 6px;
+  }
+
+  .input-config-row {
+    grid-template-columns: auto auto minmax(68px, 0.9fr) minmax(86px, 1.1fr) auto;
+    gap: 4px;
+    padding: 7px 8px 6px;
+  }
+
+  .config-control {
+    gap: 3px;
+    padding-inline: 5px;
+  }
+
+  .config-control span {
+    font-size: 9px;
+  }
+
+  .thinking-toggle {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .input-row {
+    align-items: stretch;
+    padding: 8px;
+  }
+
+  .input-row textarea {
+    min-height: calc(1.55em * 2);
+  }
+
+  .send-stack {
+    min-width: 86px;
+  }
+
+  .send-btn {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .response-actions.visible {
+    flex-direction: column;
+  }
+
+  .quick-manager-add,
+  .quick-manager-row {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
 <link rel="stylesheet" href="/hljs-github-dark.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
@@ -2515,7 +2916,7 @@ body {
   <div class="sidebar-overlay" id="sidebarOverlay">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
-        <h2>RemoteLab</h2>
+        <h2>Workspaces <small>folder -> chats</small></h2>
         <button class="sidebar-collapse-btn" id="collapseBtn" title="Collapse">&#9776;</button>
         <button class="header-btn" id="closeSidebar">&#x2715;</button>
       </div>
@@ -2712,7 +3113,13 @@ body {
 
     <!-- Input area -->
     <div class="input-area" id="inputArea">
-      <div id="quickReplies" class="quick-replies" style="display:none"></div>
+      <div class="quick-replies-panel" id="quickRepliesPanel" style="display:none">
+        <div class="quick-replies-head">
+          <strong>Quick Replies</strong>
+          <button class="quick-manage-btn" id="quickManageBtn" type="button">Manage</button>
+        </div>
+        <div id="quickReplies" class="quick-replies"></div>
+      </div>
       <div class="input-wrapper">
         <!-- Image preview inside wrapper -->
         <div class="img-preview-strip" id="imgPreviewStrip"></div>
@@ -2721,17 +3128,25 @@ body {
           <div class="upload-progress-text" id="uploadProgressText">Uploading...</div>
         </div>
         <div class="input-config-row">
-          <select class="tool-select" id="inlineToolSelect" disabled></select>
-          <select class="tool-select" id="inlineModelSelect" disabled></select>
-          <button class="thinking-toggle" id="thinkingToggle" disabled>Thinking</button>
           <button class="img-btn" id="imgBtn" disabled title="Upload attachment">&#128206;</button>
+          <button class="img-btn reference-btn" id="referenceBtn" disabled title="Insert reference">@</button>
+          <label class="config-control" for="inlineToolSelect"><span>Provider</span><select class="tool-select" id="inlineToolSelect" disabled></select></label>
+          <label class="config-control" for="inlineModelSelect"><span>Model</span><select class="tool-select" id="inlineModelSelect" disabled></select></label>
+          <button class="thinking-toggle" id="thinkingToggle" disabled>Thinking</button>
         </div>
         <div class="input-row">
           <input type="file" id="imgFileInput" accept="*/*" multiple hidden>
           <textarea id="msgInput" placeholder="Message..." enterkeyhint="enter" disabled></textarea>
-          <button class="send-btn" id="sendBtn" disabled title="Send">&#9654;</button>
+          <div class="send-stack">
+            <button class="send-btn" id="sendBtn" disabled title="Send">Send</button>
+            <div class="response-actions" id="responseActions">
+              <button class="response-action-btn" id="appendBtn" type="button">Append</button>
+              <button class="response-action-btn danger" id="interruptBtn" type="button">Interrupt Now</button>
+            </div>
+          </div>
           <button class="cancel-btn" id="cancelBtn" title="Stop" style="display:none">&#9632;</button>
         </div>
+        <div class="running-note" id="runningNote">Agent is responding. Type another message to append it or interrupt now.</div>
       </div>
     </div>
   </main>
@@ -2749,6 +3164,45 @@ body {
     <div class="modal-actions">
       <button class="btn-cancel" id="cancelModal">Cancel</button>
       <button class="btn-create" id="createSession">Create</button>
+    </div>
+  </div>
+</div>
+
+<!-- Reference Picker -->
+<div class="modal-overlay" id="referenceModal">
+  <div class="modal reference-modal">
+    <h3>Insert Reference</h3>
+    <div class="reference-list">
+      <button class="reference-option" type="button" data-reference="workspace">
+        <strong>Current workspace</strong>
+        <span>Insert this folder path as an @ reference.</span>
+      </button>
+      <button class="reference-option" type="button" data-reference="session">
+        <strong>Current session</strong>
+        <span>Reference the active chat context.</span>
+      </button>
+      <button class="reference-option" type="button" data-reference="last-assistant">
+        <strong>Last assistant message</strong>
+        <span>Quote the latest assistant response for follow-up.</span>
+      </button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" id="referenceCancel" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Quick Reply Manager -->
+<div class="modal-overlay" id="quickReplyModal">
+  <div class="modal quick-reply-modal">
+    <h3>Manage Quick Replies</h3>
+    <div class="quick-manager-add">
+      <input type="text" id="quickReplyInput" placeholder="Add a reusable reply">
+      <button class="quick-manager-btn" id="quickReplyAdd" type="button">Add</button>
+    </div>
+    <div class="quick-manager-list" id="quickReplyManagerList"></div>
+    <div class="modal-actions">
+      <button class="btn-create" id="quickReplyDone" type="button">Done</button>
     </div>
   </div>
 </div>

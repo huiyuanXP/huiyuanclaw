@@ -81,6 +81,45 @@
       });
       toolbar.appendChild(readBtn);
     }
+    if (copyTextValue) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "message-toolbar-btn";
+      moreBtn.textContent = "More";
+      moreBtn.title = "Show secondary message actions";
+
+      const panel = document.createElement("div");
+      panel.className = "message-more-panel";
+
+      const quoteBtn = document.createElement("button");
+      quoteBtn.type = "button";
+      quoteBtn.className = "message-toolbar-btn";
+      quoteBtn.textContent = "Quote";
+      quoteBtn.addEventListener("click", () => {
+        if (!msgInput) return;
+        msgInput.value = `> ${copyTextValue.split("\n").join("\n> ")}\n\n`;
+        msgInput.focus();
+        autoResizeInput();
+        updateComposerRunState();
+      });
+
+      const copyAllBtn = document.createElement("button");
+      copyAllBtn.type = "button";
+      copyAllBtn.className = "message-toolbar-btn";
+      copyAllBtn.textContent = "Copy all";
+      copyAllBtn.addEventListener("click", () => copyBtn.click());
+
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "message-toolbar-btn";
+      closeBtn.textContent = "Close";
+      closeBtn.addEventListener("click", () => panel.classList.remove("open"));
+
+      moreBtn.addEventListener("click", () => panel.classList.toggle("open"));
+      panel.append(quoteBtn, copyAllBtn, closeBtn);
+      toolbar.appendChild(moreBtn);
+      toolbar.appendChild(panel);
+    }
     return toolbar;
   }
 
@@ -178,6 +217,9 @@
   const statusText = document.getElementById("statusText");
   const imgBtn = document.getElementById("imgBtn");
   const imgFileInput = document.getElementById("imgFileInput");
+  const referenceBtn = document.getElementById("referenceBtn");
+  const referenceModal = document.getElementById("referenceModal");
+  const referenceCancel = document.getElementById("referenceCancel");
   const imgPreviewStrip = document.getElementById("imgPreviewStrip");
   const uploadProgress = document.getElementById("uploadProgress");
   const uploadProgressFill = document.getElementById("uploadProgressFill");
@@ -186,7 +228,18 @@
   const inlineModelSelect = document.getElementById("inlineModelSelect");
   const thinkingToggle = document.getElementById("thinkingToggle");
   const cancelBtn = document.getElementById("cancelBtn");
+  const appendBtn = document.getElementById("appendBtn");
+  const interruptBtn = document.getElementById("interruptBtn");
+  const responseActions = document.getElementById("responseActions");
+  const runningNote = document.getElementById("runningNote");
+  const quickRepliesPanel = document.getElementById("quickRepliesPanel");
   const quickReplies = document.getElementById("quickReplies");
+  const quickManageBtn = document.getElementById("quickManageBtn");
+  const quickReplyModal = document.getElementById("quickReplyModal");
+  const quickReplyInput = document.getElementById("quickReplyInput");
+  const quickReplyAdd = document.getElementById("quickReplyAdd");
+  const quickReplyDone = document.getElementById("quickReplyDone");
+  const quickReplyManagerList = document.getElementById("quickReplyManagerList");
   const tabSessions = document.getElementById("tabSessions");
   const tabProgress = document.getElementById("tabProgress");
   const tabTasks = document.getElementById("tabTasks");
@@ -750,6 +803,7 @@
   // ---- Thinking toggle ----
   function updateThinkingUI() {
     thinkingToggle.classList.toggle("active", thinkingEnabled);
+    thinkingToggle.textContent = thinkingEnabled ? "Thinking: On" : "Thinking: Off";
   }
   updateThinkingUI();
 
@@ -1205,6 +1259,19 @@
   }
 
   // ---- Status ----
+  function updateComposerRunState() {
+    const hasSession = !!currentSessionId;
+    const isRunning = sessionStatus === "running";
+    const hasDraft = msgInput.value.trim().length > 0 || pendingAttachments.length > 0;
+    sendBtn.classList.toggle("stop", isRunning);
+    sendBtn.textContent = isRunning ? "Stop" : "Send";
+    sendBtn.title = isUploadingAttachment ? "Uploading attachment..." : (isRunning ? "Stop the current response" : "Send");
+    if (cancelBtn) cancelBtn.style.display = "none";
+    responseActions?.classList.toggle("visible", isRunning && hasSession && hasDraft && !isUploadingAttachment);
+    runningNote?.classList.toggle("visible", isRunning && hasSession);
+    if (quickRepliesPanel) quickRepliesPanel.style.display = hasSession ? "block" : "none";
+  }
+
   function updateStatus(connState, sessState) {
     if (connState === "disconnected") {
       headerLogo.classList.remove("active");
@@ -1212,7 +1279,9 @@
       msgInput.disabled = true;
       sendBtn.style.display = "";
       sendBtn.disabled = true;
-      cancelBtn.style.display = "none";
+      referenceBtn.disabled = true;
+      sessionStatus = "idle";
+      updateComposerRunState();
       floatingLogo.classList.remove("active");
       return;
     }
@@ -1222,17 +1291,15 @@
     statusText.textContent = isRunning ? "running" : (currentSessionId ? "idle" : "connected");
     const hasSession = !!currentSessionId;
     msgInput.disabled = !hasSession;
-    // Keep Send available while running, but queue follow-ups instead of interrupting.
     sendBtn.style.display = "";
     sendBtn.disabled = !hasSession || isUploadingAttachment;
-    sendBtn.title = isRunning ? "Queue follow-up" : "Send";
-    cancelBtn.style.display = isRunning && hasSession ? "flex" : "none";
     msgInput.placeholder = isRunning ? "Queue a follow-up, correction, or hint..." : "Message...";
     imgBtn.disabled = !hasSession || isUploadingAttachment;
+    referenceBtn.disabled = !hasSession || isUploadingAttachment;
     inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
     inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
     thinkingToggle.disabled = !hasSession || isUploadingAttachment;
-    quickReplies.style.display = hasSession && !isRunning ? "flex" : "none";
+    updateComposerRunState();
   }
 
   // ---- Floating logo & favicon global status ----
@@ -4719,6 +4786,7 @@
     msgInput.disabled = false;
     sendBtn.disabled = isUploadingAttachment;
     imgBtn.disabled = isUploadingAttachment;
+    referenceBtn.disabled = isUploadingAttachment;
     inlineToolSelect.disabled = isUploadingAttachment;
     inlineModelSelect.disabled = isUploadingAttachment;
     thinkingToggle.disabled = isUploadingAttachment;
@@ -4734,6 +4802,7 @@
     renderQueuedFollowUps();
     msgInput.focus();
     renderSessionList();
+    updateComposerRunState();
     pushHashState();
   }
 
@@ -4903,6 +4972,7 @@
     imgPreviewStrip.innerHTML = "";
     if (pendingAttachments.length === 0) {
       imgPreviewStrip.classList.remove("has-images");
+      updateComposerRunState();
       return;
     }
     imgPreviewStrip.classList.add("has-images");
@@ -4932,6 +5002,7 @@
       item.appendChild(removeBtn);
       imgPreviewStrip.appendChild(item);
     });
+    updateComposerRunState();
   }
 
   function setUploadProgressVisible(visible) {
@@ -4960,10 +5031,12 @@
     const hasSession = !!currentSessionId;
     sendBtn.disabled = !hasSession || isUploadingAttachment;
     imgBtn.disabled = !hasSession || isUploadingAttachment;
+    referenceBtn.disabled = !hasSession || isUploadingAttachment;
     inlineToolSelect.disabled = !hasSession || isUploadingAttachment;
     inlineModelSelect.disabled = !hasSession || isUploadingAttachment;
     thinkingToggle.disabled = !hasSession || isUploadingAttachment;
-    sendBtn.title = isUploadingAttachment ? "Uploading attachment..." : (sessionStatus === "running" ? "Queue follow-up" : "Send");
+    sendBtn.title = isUploadingAttachment ? "Uploading attachment..." : (sessionStatus === "running" ? "Stop the current response" : "Send");
+    updateComposerRunState();
   }
 
   function getAttachmentUploadSize(attachment) {
@@ -5004,10 +5077,83 @@
     });
   }
 
-  imgBtn.addEventListener("click", () => imgFileInput.click());
+  imgBtn.addEventListener("click", () => {
+    const mobileLike = window.matchMedia?.("(pointer: coarse)")?.matches || window.innerWidth <= 768;
+    imgFileInput.accept = mobileLike ? "image/*,video/*,.pdf,.md,.txt,.zip" : "*/*";
+    imgFileInput.click();
+  });
   imgFileInput.addEventListener("change", () => {
     if (imgFileInput.files.length > 0) addAttachmentFiles(imgFileInput.files);
     imgFileInput.value = "";
+  });
+
+  function insertTextAtCursor(text) {
+    const start = msgInput.selectionStart ?? msgInput.value.length;
+    const end = msgInput.selectionEnd ?? msgInput.value.length;
+    const before = msgInput.value.slice(0, start);
+    const after = msgInput.value.slice(end);
+    const prefix = before && !/\s$/.test(before) ? " " : "";
+    const suffix = after && !/^\s/.test(after) ? " " : "";
+    const insertion = `${prefix}${text}${suffix}`;
+    msgInput.value = before + insertion + after;
+    const caret = before.length + insertion.length;
+    msgInput.setSelectionRange(caret, caret);
+    msgInput.focus();
+    autoResizeInput();
+    updateComposerRunState();
+  }
+
+  function currentSession() {
+    return sessions.find((s) => s.id === currentSessionId)
+      || archivedSessions.find((s) => s.id === currentSessionId)
+      || workflowSessions.find((s) => s.id === currentSessionId)
+      || null;
+  }
+
+  function lastAssistantMessageText() {
+    for (let i = currentHistory.length - 1; i >= 0; i -= 1) {
+      const evt = currentHistory[i];
+      if (evt?.type === "message" && evt.role === "assistant" && typeof evt.content === "string") {
+        return evt.content.trim();
+      }
+    }
+    return "";
+  }
+
+  function referenceToken(kind) {
+    const session = currentSession();
+    if (kind === "workspace") {
+      return `@workspace(${session?.folder || "current"})`;
+    }
+    if (kind === "session") {
+      return `@session(${session?.name || currentSessionId || "current"})`;
+    }
+    const lastAssistant = lastAssistantMessageText();
+    if (lastAssistant) {
+      return `@last-assistant ${lastAssistant.slice(0, 240)}`;
+    }
+    return "@last-assistant";
+  }
+
+  function openReferenceModal() {
+    referenceModal?.classList.add("open");
+  }
+
+  function closeReferenceModal() {
+    referenceModal?.classList.remove("open");
+  }
+
+  referenceBtn?.addEventListener("click", openReferenceModal);
+  referenceCancel?.addEventListener("click", closeReferenceModal);
+  referenceModal?.addEventListener("click", (e) => {
+    if (e.target === referenceModal) {
+      closeReferenceModal();
+      return;
+    }
+    const option = e.target.closest(".reference-option");
+    if (!option) return;
+    insertTextAtCursor(referenceToken(option.dataset.reference));
+    closeReferenceModal();
   });
 
   msgInput.addEventListener("paste", (e) => {
@@ -5027,8 +5173,8 @@
   });
 
   // ---- Send message ----
-  async function sendMessage() {
-    const text = msgInput.value.trim();
+  async function sendMessage(options = {}) {
+    const text = (options.textOverride ?? msgInput.value).trim();
     if ((!text && pendingAttachments.length === 0) || !currentSessionId) return;
 
     let uploadedAttachments = [];
@@ -5090,54 +5236,47 @@
     wsSend(msg);
     msgInput.value = "";
     autoResizeInput();
+    updateComposerRunState();
+  }
+
+  function interruptAndSend() {
+    const text = msgInput.value.trim();
+    if (!text && pendingAttachments.length === 0) return;
+    wsSend({ action: "cancel" });
+    msgInput.value = "";
+    autoResizeInput();
+    updateComposerRunState();
+    setTimeout(() => {
+      sendMessage({ textOverride: text });
+    }, 250);
   }
 
   cancelBtn.addEventListener("click", () => wsSend({ action: "cancel" }));
+  sendBtn.addEventListener("click", () => {
+    if (sessionStatus === "running") {
+      wsSend({ action: "cancel" });
+      updateComposerRunState();
+      return;
+    }
+    sendMessage();
+  });
+  appendBtn?.addEventListener("click", () => sendMessage());
+  interruptBtn?.addEventListener("click", interruptAndSend);
 
   // ---- Quick Replies (per-folder, persistent) ----
   let qrButtons = [];
   let qrFolder = null;
-  let qrEditing = false;
 
   function renderQuickReplies() {
     quickReplies.innerHTML = "";
-    quickReplies.classList.toggle("editing", qrEditing);
     for (const text of qrButtons) {
       const btn = document.createElement("button");
       btn.className = "qr-btn";
       btn.dataset.text = text;
       btn.textContent = text;
-      if (qrEditing) {
-        const del = document.createElement("span");
-        del.className = "qr-del";
-        del.textContent = "\u00d7";
-        btn.appendChild(del);
-      }
       quickReplies.appendChild(btn);
     }
-    if (qrEditing) {
-      const addBtn = document.createElement("button");
-      addBtn.className = "qr-add";
-      addBtn.textContent = "＋";
-      addBtn.addEventListener("click", () => {
-        const text = prompt("Button text:");
-        if (text && text.trim()) {
-          qrButtons.push(text.trim());
-          saveQuickReplies();
-          renderQuickReplies();
-        }
-      });
-      quickReplies.appendChild(addBtn);
-    }
-    const editBtn = document.createElement("button");
-    editBtn.className = "qr-edit-toggle";
-    editBtn.textContent = qrEditing ? "✓" : "\u270e";
-    editBtn.title = qrEditing ? "Finish editing" : "Edit shortcuts";
-    editBtn.addEventListener("click", () => {
-      qrEditing = !qrEditing;
-      renderQuickReplies();
-    });
-    quickReplies.appendChild(editBtn);
+    if (quickRepliesPanel) quickRepliesPanel.style.display = currentSessionId ? "block" : "none";
   }
 
   async function loadQuickReplies(folder) {
@@ -5150,8 +5289,8 @@
     } catch {
       qrButtons = ["Continue", "Agree", "Commit this", "Restart", "Update your memory"];
     }
-    qrEditing = false;
     renderQuickReplies();
+    renderQuickReplyManager();
   }
 
   async function saveQuickReplies() {
@@ -5166,27 +5305,131 @@
   }
 
   quickReplies.addEventListener("click", (e) => {
-    const del = e.target.closest(".qr-del");
-    if (del && qrEditing) {
-      const btn = del.closest(".qr-btn");
-      const idx = qrButtons.indexOf(btn.dataset.text);
-      if (idx >= 0) {
-        qrButtons.splice(idx, 1);
-        saveQuickReplies();
-        renderQuickReplies();
-      }
-      return;
-    }
     const btn = e.target.closest(".qr-btn");
-    if (btn && !qrEditing) {
+    if (btn) {
       const text = btn.dataset.text;
       const cur = msgInput.value;
       msgInput.value = cur ? cur + " " + text : text;
       msgInput.focus();
+      autoResizeInput();
+      updateComposerRunState();
     }
   });
 
-  sendBtn.addEventListener("click", sendMessage);
+  function renderQuickReplyManager() {
+    if (!quickReplyManagerList) return;
+    quickReplyManagerList.innerHTML = "";
+    if (qrButtons.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No quick replies yet.";
+      quickReplyManagerList.appendChild(empty);
+      return;
+    }
+    qrButtons.forEach((text, index) => {
+      const row = document.createElement("div");
+      row.className = "quick-manager-row";
+      row.dataset.index = String(index);
+
+      const up = document.createElement("button");
+      up.type = "button";
+      up.className = "quick-manager-btn";
+      up.dataset.action = "up";
+      up.textContent = "Up";
+      up.disabled = index === 0;
+
+      const down = document.createElement("button");
+      down.type = "button";
+      down.className = "quick-manager-btn";
+      down.dataset.action = "down";
+      down.textContent = "Down";
+      down.disabled = index === qrButtons.length - 1;
+
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = text;
+      input.dataset.action = "edit";
+      input.setAttribute("aria-label", "Quick reply text");
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "quick-manager-btn danger";
+      del.dataset.action = "delete";
+      del.textContent = "Delete";
+
+      row.append(up, down, input, del);
+      quickReplyManagerList.appendChild(row);
+    });
+  }
+
+  function openQuickReplyManager() {
+    renderQuickReplyManager();
+    quickReplyModal?.classList.add("open");
+    quickReplyInput.value = "";
+    quickReplyInput.focus();
+  }
+
+  function closeQuickReplyManager() {
+    quickReplyModal?.classList.remove("open");
+    quickReplyInput.value = "";
+  }
+
+  function addQuickReplyFromInput() {
+    const text = quickReplyInput.value.trim();
+    if (!text) {
+      quickReplyInput.focus();
+      return;
+    }
+    qrButtons.push(text);
+    quickReplyInput.value = "";
+    saveQuickReplies();
+    renderQuickReplies();
+    renderQuickReplyManager();
+  }
+
+  quickManageBtn?.addEventListener("click", openQuickReplyManager);
+  quickReplyDone?.addEventListener("click", closeQuickReplyManager);
+  quickReplyModal?.addEventListener("click", (e) => {
+    if (e.target === quickReplyModal) closeQuickReplyManager();
+  });
+  quickReplyAdd?.addEventListener("click", addQuickReplyFromInput);
+  quickReplyInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addQuickReplyFromInput();
+    }
+  });
+  quickReplyManagerList?.addEventListener("input", (e) => {
+    const input = e.target.closest('input[data-action="edit"]');
+    if (!input) return;
+    const row = input.closest(".quick-manager-row");
+    const index = Number(row?.dataset.index);
+    if (!Number.isInteger(index) || index < 0 || index >= qrButtons.length) return;
+    qrButtons[index] = input.value;
+    renderQuickReplies();
+    saveQuickReplies();
+  });
+  quickReplyManagerList?.addEventListener("click", (e) => {
+    const target = e.target.closest("[data-action]");
+    if (!target || target.matches("input")) return;
+    const row = target.closest(".quick-manager-row");
+    const index = Number(row?.dataset.index);
+    if (!Number.isInteger(index) || index < 0 || index >= qrButtons.length) return;
+    const action = target.dataset.action;
+    if (action === "up" && index > 0) {
+      [qrButtons[index - 1], qrButtons[index]] = [qrButtons[index], qrButtons[index - 1]];
+    } else if (action === "down" && index < qrButtons.length - 1) {
+      [qrButtons[index + 1], qrButtons[index]] = [qrButtons[index], qrButtons[index + 1]];
+    } else if (action === "delete") {
+      qrButtons.splice(index, 1);
+    } else {
+      return;
+    }
+    saveQuickReplies();
+    renderQuickReplies();
+    renderQuickReplyManager();
+  });
+
   function isTouchKeyboardContext() {
     const coarsePointer = window.matchMedia?.("(pointer: coarse)")?.matches;
     const noHover = window.matchMedia?.("(hover: none)")?.matches;
@@ -5209,7 +5452,10 @@
     const newH = Math.min(Math.max(msgInput.scrollHeight, minH), maxH);
     msgInput.style.height = newH + "px";
   }
-  msgInput.addEventListener("input", autoResizeInput);
+  msgInput.addEventListener("input", () => {
+    autoResizeInput();
+    updateComposerRunState();
+  });
   // Set initial height
   requestAnimationFrame(() => autoResizeInput());
 
