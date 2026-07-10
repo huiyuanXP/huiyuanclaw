@@ -36,7 +36,74 @@ function promptSnippet(prompt) {
   return s.length > 80 ? s.slice(0, 80) + '…' : s;
 }
 
+function errorStatusEvent(content, extra = {}) {
+  const isSoftWarning = /Skill descriptions were shortened/i.test(String(content || ''));
+  return statusEvent(content, {
+    severity: isSoftWarning ? 'warning' : 'error',
+    canCompact: !isSoftWarning,
+    ...extra,
+  });
+}
+
 export function createCodexAdapter({ prompt } = {}) {
+  let latestTokenCountInfo = null;
+  let contextCompactedEmitted = false;
+
+  function markContextCompacted(events) {
+    if (contextCompactedEmitted) return;
+    contextCompactedEmitted = true;
+    events.push(statusEvent('Codex native context compacted'));
+  }
+
+  function parseCodexEventMessage(payload, events) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.type === 'token_count' && payload.info) {
+      latestTokenCountInfo = payload.info;
+      return;
+    }
+    if (payload.type === 'context_compacted') {
+      markContextCompacted(events);
+    }
+  }
+
+  function buildUsageEvent(rawUsage) {
+    const last = latestTokenCountInfo?.last_token_usage;
+    if (last) {
+      return usageEvent(
+        last.input_tokens || 0,
+        last.output_tokens || 0,
+        0,
+        last.cached_input_tokens || 0,
+        {
+          source: 'codex',
+          tokenCountSource: 'event_msg',
+          modelContextWindow: latestTokenCountInfo.model_context_window || 0,
+          reasoningOutputTokens: last.reasoning_output_tokens || 0,
+          totalTokenUsage: latestTokenCountInfo.total_token_usage || null,
+          rawUsage,
+        },
+      );
+    }
+
+    const uncachedInputTokens = Math.max(
+      0,
+      (rawUsage.input_tokens || 0) - (rawUsage.cached_input_tokens || 0),
+    );
+    return usageEvent(
+      uncachedInputTokens || rawUsage.input_tokens || 0,
+      rawUsage.output_tokens || 0,
+      0,
+      rawUsage.cached_input_tokens || 0,
+      {
+        source: 'codex',
+        tokenCountSource: 'turn.completed_approx',
+        display: false,
+        reasoningOutputTokens: rawUsage.reasoning_output_tokens || 0,
+        rawUsage,
+      },
+    );
+  }
+
   return {
     parseLine(line) {
       const trimmed = line.trim();
@@ -65,23 +132,13 @@ export function createCodexAdapter({ prompt } = {}) {
 
         case 'turn.completed':
           if (obj.usage) {
-            events.push(usageEvent(
-              obj.usage.input_tokens || 0,
-              obj.usage.output_tokens || 0,
-              0,
-              obj.usage.cached_input_tokens || 0,
-              {
-                source: 'codex',
-                reasoningOutputTokens: obj.usage.reasoning_output_tokens || 0,
-                rawUsage: obj.usage,
-              },
-            ));
+            events.push(buildUsageEvent(obj.usage));
           }
           events.push(statusEvent('completed'));
           break;
 
         case 'turn.failed':
-          events.push(statusEvent(`error: ${obj.error?.message || 'unknown error'}`));
+          events.push(errorStatusEvent(`error: ${obj.error?.message || 'unknown error'}`));
           break;
 
         case 'item.started':
@@ -102,7 +159,15 @@ export function createCodexAdapter({ prompt } = {}) {
           break;
 
         case 'error':
-          events.push(statusEvent(`error: ${obj.message || 'unknown error'}`));
+          events.push(errorStatusEvent(`error: ${obj.message || 'unknown error'}`));
+          break;
+
+        case 'event_msg':
+          parseCodexEventMessage(obj.payload, events);
+          break;
+
+        case 'compacted':
+          markContextCompacted(events);
           break;
 
         default:
@@ -177,7 +242,7 @@ function parseItem(item) {
       break;
 
     case 'error':
-      events.push(statusEvent(`error: ${item.message || 'unknown'}`));
+      events.push(errorStatusEvent(`error: ${item.message || 'unknown'}`));
       break;
 
     default:
@@ -214,6 +279,7 @@ const CODEX_AUTO_COMPACT_TRIGGER_TOKENS = parsePositiveIntEnv(
 );
 const CODEX_AGENT_MAX_THREADS = parsePositiveIntEnv('REMOTELAB_CODEX_AGENT_MAX_THREADS', 4);
 const CODEX_WEB_SEARCH = process.env.REMOTELAB_CODEX_WEB_SEARCH || 'live';
+const CODEX_THINKING_EFFORT = process.env.REMOTELAB_CODEX_THINKING_EFFORT || 'high';
 
 function pushCodexConfigOverrides(args) {
   args.push('-c', `model_context_window=${CODEX_MODEL_CONTEXT_WINDOW}`);
@@ -232,6 +298,10 @@ export function buildCodexArgs(prompt, options = {}) {
   args.push('--json');
   args.push('--dangerously-bypass-approvals-and-sandbox');
   pushCodexConfigOverrides(args);
+
+  if (options.thinking) {
+    args.push('-c', `model_reasoning_effort="${CODEX_THINKING_EFFORT}"`);
+  }
 
   if (options.model) {
     args.push('--model', options.model);

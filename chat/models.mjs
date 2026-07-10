@@ -148,7 +148,7 @@ async function getCodexModels() {
       .map((model) => ({
         id: model.slug,
         label: model.display_name,
-        defaultEffort: model.default_reasoning_level || 'medium',
+        defaultEffort: model.default_reasoning_level || 'high',
         effortLevels: (model.supported_reasoning_levels || []).map((level) => level.effort),
       }));
     const effortLevels = [...new Set(models.flatMap((model) => model.effortLevels || []))];
@@ -161,7 +161,7 @@ async function getCodexModels() {
         kind: 'enum',
         label: 'Thinking',
         levels: effortLevels,
-        default: models[0]?.defaultEffort || effortLevels[0] || 'medium',
+        default: 'high',
       },
     };
     return codexModelsCache;
@@ -174,7 +174,7 @@ async function getCodexModels() {
         kind: 'enum',
         label: 'Thinking',
         levels: ['low', 'medium', 'high', 'xhigh'],
-        default: 'medium',
+        default: 'high',
       },
     };
     return codexModelsCache;

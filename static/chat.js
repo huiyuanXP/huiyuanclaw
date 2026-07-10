@@ -84,6 +84,63 @@
     return toolbar;
   }
 
+  function getBrowserTimeZone() {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function formatMessageTimestamp(value, options = {}) {
+    if (!value) return "";
+    const rawTime = typeof value === "number" ? value : new Date(value).getTime();
+    const time = rawTime + (options.fromServer ? serverClockOffsetMs : 0);
+    if (!Number.isFinite(time)) return "";
+    const d = new Date(time);
+    const pad = (n) => String(n).padStart(2, "0");
+    const timeZone = getBrowserTimeZone();
+
+    try {
+      const formatter = new Intl.DateTimeFormat("en-US", {
+        ...(timeZone ? { timeZone } : {}),
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+        timeZoneName: "short",
+      });
+      const parts = Object.fromEntries(
+        formatter.formatToParts(d).map((part) => [part.type, part.value])
+      );
+      const zoneName = parts.timeZoneName ? ` ${parts.timeZoneName}` : "";
+      return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.dayPeriod}${zoneName}`;
+    } catch {
+      const hours = d.getHours();
+      const period = hours >= 12 ? "PM" : "AM";
+      const hour12 = hours % 12 || 12;
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(hour12)}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${period}`;
+    }
+  }
+
+  function createAssistantTimestamp(evt) {
+    const localTime = evt.clientReceivedAt;
+    const serverTime = evt.timestamp || evt.createdAt || evt.created;
+    const timestamp = localTime
+      ? formatMessageTimestamp(localTime)
+      : formatMessageTimestamp(serverTime, { fromServer: true });
+    if (!timestamp) return null;
+    const badge = document.createElement("div");
+    badge.className = "assistant-timestamp";
+    badge.textContent = timestamp;
+    const timeZone = getBrowserTimeZone();
+    badge.title = timeZone ? `${timestamp} (${timeZone})` : timestamp;
+    return badge;
+  }
+
   // Reliable touch detection: add class to <html> so CSS can target it
   // More reliable than @media (hover: none) on real Android/iOS devices
   if ('ontouchstart' in window || navigator.maxTouchPoints > 0) {
@@ -158,6 +215,7 @@
   let taskDetailCountdownInterval = null; // interval for next-run countdown in task detail panel
   let activeRunPollInterval = null; // interval for polling a live run's status
   let lastSidebarUpdatedAt = {}; // sessionId -> last known updatedAt
+  let serverClockOffsetMs = 0; // clientNow - serverNow; corrects display when host clock drifts
 
   let sessionLastMessage = {}; // sessionId -> last sent message text
   let pendingClearedBanner = false; // show cleared banner on next history load
@@ -710,17 +768,17 @@
 
   let chatDefaults = {
     defaultTool: "codex",
-    codexModel: "gpt-5.4",
+    codexModel: "gpt-5.5",
     claudeModel: "opus[1m]",
     namingTool: "codex",
     namingModel: "gpt-5.4-mini",
   };
   let automationDefaults = {
     workflowTool: "codex",
-    workflowModel: "gpt-5.4",
+    workflowModel: "gpt-5.5",
     workflowForceModel: false,
     sessionMessageTool: "inherit",
-    sessionMessageModel: "gpt-5.4",
+    sessionMessageModel: "gpt-5.5",
     sessionMessageForceModel: false,
   };
   let automationOverrides = {
@@ -894,6 +952,10 @@
   }
 
   function handleWsMessage(msg) {
+    if (Number.isFinite(Number(msg.serverTime))) {
+      serverClockOffsetMs = Date.now() - Number(msg.serverTime);
+    }
+
     switch (msg.type) {
       case "sessions":
         // Filter: hidden → workflow engine sessions; archived → includes disposable task runs
@@ -985,6 +1047,9 @@
 
       case "event":
         if (msg.event) {
+          if (msg.event.type === "message" && msg.event.role === "assistant") {
+            msg.event.clientReceivedAt = Date.now();
+          }
           currentHistory.push(msg.event);
           renderEvent(msg.event, true);
           renderQueuedFollowUps();
@@ -1522,6 +1587,8 @@
       const messageAttachments = Array.isArray(evt.attachments) && evt.attachments.length > 0
         ? evt.attachments
         : evt.images || [];
+      const timestampNode = createAssistantTimestamp(evt);
+      if (timestampNode) div.appendChild(timestampNode);
       if (messageAttachments.length > 0) {
         const attachmentWrap = document.createElement("div");
         attachmentWrap.className = "msg-images";
@@ -1650,14 +1717,34 @@
     )
       return;
     const div = document.createElement("div");
-    div.className = "msg-system";
-    div.textContent = c;
+    const isError = evt.severity === "error" || /^(error|process error):/i.test(c);
+    div.className = `msg-system${isError ? " msg-system-error" : ""}`;
+
+    const text = document.createElement("span");
+    text.textContent = c;
+    div.appendChild(text);
+
+    if (isError && evt.canCompact) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "compact-btn";
+      btn.textContent = "Compact context";
+      btn.title = "Create a compacted continuation session from this conversation";
+      btn.addEventListener("click", () => {
+        if (!currentSessionId) return;
+        btn.disabled = true;
+        btn.textContent = "Compacting...";
+        wsSend({ action: "compact" });
+      });
+      div.appendChild(btn);
+    }
     messagesInner.appendChild(div);
   }
 
   function resetHeaderContext() {}
 
   function renderUsage(evt) {
+    if (evt.display === false) return;
     const input = evt.inputTokens || 0;
     const output = evt.outputTokens || 0;
     const cacheWrite = evt.cacheCreationTokens || 0;
@@ -2351,7 +2438,7 @@
     renderWorkflowOverrideCards();
     renderScheduleOverrideCards();
     await Promise.all([
-      populateSettingsModelSelect(automationChatCodexModel, "codex", chatDefaults.codexModel || "gpt-5.4"),
+      populateSettingsModelSelect(automationChatCodexModel, "codex", chatDefaults.codexModel || "gpt-5.5"),
       populateSettingsModelSelect(automationChatClaudeModel, "claude", chatDefaults.claudeModel || CLAUDE_DEFAULT_MODEL),
       populateSettingsModelSelect(
         automationChatNamingModel,
@@ -2361,14 +2448,14 @@
       populateSettingsModelSelect(
         automationWorkflowModel,
         automationWorkflowTool.value || automationDefaults.workflowTool || "codex",
-        automationDefaults.workflowModel || "gpt-5.4"
+        automationDefaults.workflowModel || "gpt-5.5"
       ),
       populateSettingsModelSelect(
         automationSessionMessageModel,
         automationSessionMessageTool.value && automationSessionMessageTool.value !== "inherit"
           ? automationSessionMessageTool.value
           : (chatDefaults.defaultTool || "codex"),
-        automationDefaults.sessionMessageModel || "gpt-5.4"
+        automationDefaults.sessionMessageModel || "gpt-5.5"
       ),
       hydrateWorkflowOverrideModelSelects(),
       hydrateScheduleOverrideModelSelects(),
@@ -2454,17 +2541,17 @@
     const patch = {
       chatDefaults: {
         defaultTool: automationChatTool.value || "codex",
-        codexModel: automationChatCodexModel.value.trim() || "gpt-5.4",
+        codexModel: automationChatCodexModel.value.trim() || "gpt-5.5",
         claudeModel: automationChatClaudeModel.value.trim() || "opus[1m]",
         namingTool: automationChatNamingTool.value || "codex",
         namingModel: automationChatNamingModel.value.trim() || "gpt-5.4-mini",
       },
       automationDefaults: {
         workflowTool: automationWorkflowTool.value || "codex",
-        workflowModel: automationWorkflowModel.value.trim() || "gpt-5.4",
+        workflowModel: automationWorkflowModel.value.trim() || "gpt-5.5",
         workflowForceModel: !!automationWorkflowForceModel.checked,
         sessionMessageTool: automationSessionMessageTool.value || "inherit",
-        sessionMessageModel: automationSessionMessageModel.value.trim() || "gpt-5.4",
+        sessionMessageModel: automationSessionMessageModel.value.trim() || "gpt-5.5",
         sessionMessageForceModel: !!automationSessionMessageForceModel.checked,
       },
       automationOverrides: {
@@ -4968,6 +5055,7 @@
             originalName: data.originalName || attachment.originalName,
             mimeType: data.mimeType || attachment.mimeType,
             sizeBytes: data.sizeBytes,
+            path: data.path,
             url: data.url,
             downloadUrl: data.downloadUrl,
             renderAs: attachment.renderAs || data.renderAs || "file",
@@ -4987,8 +5075,12 @@
       }
     }
 
-    const msg = { action: "send", text: text || "(attachment)" };
-    if (currentSessionId) sessionLastMessage[currentSessionId] = text || "(attachment)";
+    const attachmentPathLines = uploadedAttachments
+      .filter((attachment) => attachment.path)
+      .map((attachment) => `[Attached ${attachment.mimeType?.startsWith("image/") ? "image" : "file"}: ${attachment.originalName || attachment.filename || "attachment"} -> ${attachment.path}]`);
+    const messageText = [text, ...attachmentPathLines].filter(Boolean).join("\n\n") || "(attachment)";
+    const msg = { action: "send", text: messageText };
+    if (currentSessionId) sessionLastMessage[currentSessionId] = messageText;
     if (selectedTool) msg.tool = selectedTool;
     msg.model = selectedModel;
     msg.thinking = thinkingEnabled;
@@ -5667,7 +5759,7 @@
     populateSettingsModelSelect(
       automationWorkflowModel,
       automationWorkflowTool.value || "codex",
-      automationWorkflowModel.value || automationDefaults.workflowModel || "gpt-5.4"
+      automationWorkflowModel.value || automationDefaults.workflowModel || "gpt-5.5"
     ).catch(() => {});
   });
   automationSessionMessageTool.addEventListener("change", function () {
@@ -5677,7 +5769,7 @@
     populateSettingsModelSelect(
       automationSessionMessageModel,
       toolId,
-      automationSessionMessageModel.value || automationDefaults.sessionMessageModel || "gpt-5.4"
+      automationSessionMessageModel.value || automationDefaults.sessionMessageModel || "gpt-5.5"
     ).catch(() => {});
   });
   workflowOverrideList.addEventListener("change", function (e) {

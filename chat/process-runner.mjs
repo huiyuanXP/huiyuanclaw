@@ -1,11 +1,11 @@
 import { spawn, execFileSync } from 'child_process';
-import { existsSync, readFileSync, statSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { resolve, join, extname } from 'path';
 import { createInterface } from 'readline';
 import { createClaudeAdapter, buildClaudeArgs } from './adapters/claude.mjs';
 import { createCodexAdapter, buildCodexArgs } from './adapters/codex.mjs';
-import { statusEvent } from './normalizer.mjs';
+import { statusEvent, usageEvent } from './normalizer.mjs';
 import { getToolCommand, fullPath } from '../lib/tools.mjs';
 import { CHAT_PORT } from '../lib/config.mjs';
 
@@ -240,6 +240,87 @@ function looksContextLimitText(text = '') {
     .test(String(text || ''));
 }
 
+function findCodexRolloutFile(threadId) {
+  if (!threadId) return '';
+  const root = join(homedir(), '.codex', 'sessions');
+  if (!existsSync(root)) return '';
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(`${threadId}.jsonl`)) {
+        return full;
+      }
+    }
+  }
+  return '';
+}
+
+function readCodexRolloutTokenCount(threadId) {
+  const file = findCodexRolloutFile(threadId);
+  if (!file) return null;
+  try {
+    let latest = null;
+    let compactionEvents = 0;
+    const lines = readFileSync(file, 'utf8').trim().split(/\n/);
+    for (const line of lines) {
+      if (!line) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj?.type === 'event_msg' && obj.payload?.type === 'token_count') {
+        latest = obj.payload.info || null;
+      } else if (obj?.type === 'event_msg' && obj.payload?.type === 'context_compacted') {
+        compactionEvents += 1;
+      } else if (obj?.type === 'compacted') {
+        compactionEvents += 1;
+      }
+    }
+    return latest ? { file, info: latest, compactionEvents } : { file, info: null, compactionEvents };
+  } catch (err) {
+    console.warn(`${TAG} Failed to read Codex rollout token count for ${threadId}: ${err.message}`);
+    return null;
+  }
+}
+
+function buildCodexRolloutUsageEvent(threadId, rawUsage, snapshot = readCodexRolloutTokenCount(threadId)) {
+  const last = snapshot?.info?.last_token_usage;
+  if (!last) return null;
+  return usageEvent(
+    last.input_tokens || 0,
+    last.output_tokens || 0,
+    0,
+    last.cached_input_tokens || 0,
+    {
+      source: 'codex',
+      tokenCountSource: 'rollout_token_count',
+      modelContextWindow: snapshot.info.model_context_window || 0,
+      reasoningOutputTokens: last.reasoning_output_tokens || 0,
+      totalTokenUsage: snapshot.info.total_token_usage || null,
+      rawUsage,
+      codexThreadId: threadId,
+      codexCompactionEvents: snapshot.compactionEvents || 0,
+    },
+  );
+}
+
+function extractCodexResumeThreadId(args) {
+  const idx = args.indexOf('resume');
+  return idx >= 0 ? args[idx + 1] || '' : '';
+}
+
 export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {}) {
   const command = getToolCommand(toolId);
   const isClaudeFamily = ['claude'].includes(toolId);
@@ -267,6 +348,7 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     args = buildCodexArgs(effectivePrompt, {
       threadId: options.codexThreadId,
       model: options.model,
+      thinking: options.thinking,
       folder: resolvedFolder,
     });
   } else {
@@ -318,6 +400,10 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     console.log(`${TAG}   prompt: ${prompt?.slice(0, 100)}`);
     if (hasAttachments) console.log(`${TAG}   attachments: ${options.attachments.length}`);
     const hasResume = spawnArgs.includes('--resume');
+    const codexThreadIdAtSpawn = isCodexFamily ? extractCodexResumeThreadId(spawnArgs) : '';
+    const codexCompactionCountAtStart = codexThreadIdAtSpawn
+      ? readCodexRolloutTokenCount(codexThreadIdAtSpawn)?.compactionEvents || 0
+      : 0;
     if (hasResume) {
       const resumeIdx = spawnArgs.indexOf('--resume');
       console.log(`${TAG}   resume: ${spawnArgs[resumeIdx + 1]}`);
@@ -352,6 +438,14 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     let lastAgentMessage = null;
     let turnFileChanges = 0;
     let turnCommands = 0;
+    let lastCodexTurnUsage = null;
+    let stderrBuffer = '';
+    let emittedErrorStatus = false;
+
+    function emitErrorStatus(content) {
+      emittedErrorStatus = true;
+      onEvent(statusEvent(content, { severity: 'error', canCompact: true }));
+    }
 
     rl.on('line', (line) => {
       lineCount++;
@@ -381,6 +475,9 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
           state.capturedCodexThreadId = obj.thread_id;
           console.log(`${TAG} Captured Codex thread_id: ${state.capturedCodexThreadId}`);
         }
+        if (isCodexFamily && obj.type === 'turn.completed' && obj.usage) {
+          lastCodexTurnUsage = obj.usage;
+        }
 
         // Track what this turn actually did
         if (isCodexFamily && obj.type === 'item.completed' && obj.item) {
@@ -400,10 +497,11 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     proc.stderr.on('data', (chunk) => {
       const text = chunk.toString().trim();
       if (text) {
+        stderrBuffer = `${stderrBuffer}\n${text}`.slice(-4000);
         const elapsed = ((Date.now() - spawnStart) / 1000).toFixed(1);
         console.log(`${TAG} [stderr +${elapsed}s] ${text.slice(0, 500)}`);
         if (isCodexFamily && looksContextLimitText(text)) {
-          onEvent(statusEvent(`error: ${text.slice(0, 500)}`));
+          emitErrorStatus(`error: ${text.slice(0, 500)}`);
         }
       }
     });
@@ -411,7 +509,7 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     proc.on('error', (err) => {
       clearInterval(waitTimer);
       console.error(`${TAG} Process error: ${err.message} (code=${err.code})`);
-      onEvent(statusEvent(`process error: ${err.message}`));
+      emitErrorStatus(`process error: ${err.message}`);
       releaseSlotOnce();
       safeOnExit(1);
     });
@@ -425,6 +523,25 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
         console.log(`${TAG} Flushed ${remaining.length} remaining event(s)`);
         for (const evt of remaining) {
           onEvent(evt);
+        }
+      }
+      if (code !== 0 && !emittedErrorStatus) {
+        const stderrText = stderrBuffer.trim();
+        emitErrorStatus(
+          stderrText
+            ? `error: ${stderrText.slice(-1200)}`
+            : `error: ${toolId} exited with code ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}`,
+        );
+      }
+      if (isCodexFamily && state.capturedCodexThreadId && lastCodexTurnUsage) {
+        const rolloutSnapshot = readCodexRolloutTokenCount(state.capturedCodexThreadId);
+        const rolloutUsage = buildCodexRolloutUsageEvent(state.capturedCodexThreadId, lastCodexTurnUsage, rolloutSnapshot);
+        if (rolloutUsage) {
+          console.log(`${TAG} Codex rollout context usage: input=${rolloutUsage.inputTokens} window=${rolloutUsage.modelContextWindow || 'unknown'} source=${rolloutUsage.tokenCountSource}`);
+          onEvent(rolloutUsage);
+          if ((rolloutSnapshot?.compactionEvents || 0) > codexCompactionCountAtStart) {
+            onEvent(statusEvent('Codex native context compacted'));
+          }
         }
       }
 

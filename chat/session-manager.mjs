@@ -10,8 +10,8 @@ import { triggerSummary, removeSidebarEntry, generateCompactSummary, generateAut
 
 const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
 
-function isDisabledEnvValue(value) {
-  return ['0', 'false', 'off', 'no'].includes(String(value || '').trim().toLowerCase());
+function isEnabledEnvValue(value) {
+  return ['1', 'true', 'on', 'yes'].includes(String(value || '').trim().toLowerCase());
 }
 
 function parsePositiveIntEnv(name, fallback) {
@@ -21,7 +21,10 @@ function parsePositiveIntEnv(name, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-const AUTO_COMPACT_ENABLED = !isDisabledEnvValue(process.env.REMOTELAB_AUTO_COMPACT ?? '1');
+// Automatic RemoteLab-level compaction is opt-in only. The UI still offers
+// manual compaction after an error, but RemoteLab should not silently fork a
+// session based on token counters.
+const AUTO_COMPACT_ENABLED = isEnabledEnvValue(process.env.REMOTELAB_AUTO_COMPACT);
 const AUTO_COMPACT_CONTEXT_WINDOW = parsePositiveIntEnv(
   'REMOTELAB_AUTO_COMPACT_CONTEXT_WINDOW',
   parsePositiveIntEnv('REMOTELAB_CODEX_MODEL_CONTEXT_WINDOW', 1047576),
@@ -169,7 +172,7 @@ export function unsubscribeGlobal(ws) {
 }
 
 function broadcastGlobal(msg) {
-  const data = JSON.stringify(msg);
+  const data = JSON.stringify({ ...msg, serverTime: Date.now() });
   for (const ws of globalSubscribers) {
     try {
       if (ws.readyState === 1) ws.send(data);
@@ -781,7 +784,7 @@ export function unsubscribe(sessionId, ws) {
 function broadcast(sessionId, msg) {
   const live = liveSessions.get(sessionId);
   if (!live) return;
-  const data = JSON.stringify(msg);
+  const data = JSON.stringify({ ...msg, serverTime: Date.now() });
   for (const ws of live.listeners) {
     try {
       if (ws.readyState === 1) { // WebSocket.OPEN
@@ -858,26 +861,50 @@ function isContextLimitStatus(content = '') {
 
 function updateTurnUsageStats(stats, evt) {
   if (evt?.type === 'usage') {
+    if (evt.source === 'codex' && evt.tokenCountSource === 'turn.completed_approx') {
+      return;
+    }
     const inputTokens = Number(evt.inputTokens) || 0;
     const outputTokens = Number(evt.outputTokens) || 0;
+    const modelContextWindow = Number(evt.modelContextWindow) || 0;
     stats.maxInputTokens = Math.max(stats.maxInputTokens, inputTokens);
     stats.maxOutputTokens = Math.max(stats.maxOutputTokens, outputTokens);
     stats.maxTotalTokens = Math.max(stats.maxTotalTokens, inputTokens + outputTokens);
+    if (modelContextWindow > 0) {
+      stats.observedContextWindow = modelContextWindow;
+    }
+    if (
+      evt.source === 'codex' &&
+      (evt.tokenCountSource === 'event_msg' || evt.tokenCountSource === 'rollout_token_count')
+    ) {
+      stats.hasReliableCodexContextUsage = true;
+    }
   } else if (evt?.type === 'status' && isContextLimitStatus(evt.content)) {
     stats.contextLimitError = true;
   }
 }
 
+function getAutoCompactContextWindow(stats) {
+  return Number(stats?.observedContextWindow) || AUTO_COMPACT_CONTEXT_WINDOW;
+}
+
+function getAutoCompactTriggerTokens(stats) {
+  const contextWindow = getAutoCompactContextWindow(stats);
+  return Math.max(1, contextWindow - AUTO_COMPACT_RESERVE_TOKENS);
+}
+
 function autoCompactReason(stats, session) {
   if (stats.contextLimitError) return 'context limit error';
-  if (isCodexToolName(session?.tool)) {
-    // Codex `turn.completed.usage.input_tokens` is cumulative across model
-    // requests in a turn and can include cached input. It is not the active
-    // context window size, so RemoteLab must not use it for threshold compaction.
+  if (isCodexToolName(session?.tool) && !stats.hasReliableCodexContextUsage) {
+    // Older Codex JSON output only exposed cumulative turn.completed usage,
+    // which can be far above the active context window. Only threshold compact
+    // Codex sessions after seeing the newer token_count context snapshot.
     return '';
   }
-  if (stats.maxInputTokens >= AUTO_COMPACT_TRIGGER_TOKENS) {
-    return `input tokens ${stats.maxInputTokens} >= ${AUTO_COMPACT_TRIGGER_TOKENS} (context window ${AUTO_COMPACT_CONTEXT_WINDOW} - reserved ${AUTO_COMPACT_RESERVE_TOKENS})`;
+  const contextWindow = getAutoCompactContextWindow(stats);
+  const triggerTokens = getAutoCompactTriggerTokens(stats);
+  if (stats.maxInputTokens >= triggerTokens) {
+    return `context tokens ${stats.maxInputTokens} >= ${triggerTokens} (context window ${contextWindow} - reserved ${AUTO_COMPACT_RESERVE_TOKENS})`;
   }
   if (stats.maxTotalTokens >= AUTO_COMPACT_TOTAL_TOKEN_LIMIT) {
     return `turn tokens ${stats.maxTotalTokens} >= ${AUTO_COMPACT_TOTAL_TOKEN_LIMIT}`;
@@ -910,7 +937,7 @@ function shouldAutoCompactSession(sessionId, session, stats) {
   if (!session || session.tool === 'shell') return '';
   if (autoCompactInFlight.has(sessionId)) return '';
   const live = liveSessions.get(sessionId);
-  if (live?.runner || getQueuedMessageCount(sessionId) > 0) return '';
+  if (live?.runner) return '';
   const history = loadHistory(sessionId);
   const lastUserMessage = [...history].reverse().find((evt) => evt.type === 'message' && evt.role === 'user');
   if (String(lastUserMessage?.content || '').startsWith('[Context compaction')) return '';
@@ -1092,6 +1119,8 @@ export function sendMessage(sessionId, text, images, options = {}) {
     maxInputTokens: 0,
     maxOutputTokens: 0,
     maxTotalTokens: 0,
+    observedContextWindow: 0,
+    hasReliableCodexContextUsage: false,
     contextLimitError: false,
   };
 
@@ -1144,8 +1173,18 @@ export function sendMessage(sessionId, text, images, options = {}) {
     }
     // Re-fetch session from disk to pick up any changes (e.g. auto-title rename)
     const freshSession = getSession(sessionId) || session;
-    if (flushQueuedMessages(sessionId)) {
+    const turnHadError = code !== 0 || turnUsageStats.contextLimitError;
+    if (scheduleAutoCompactIfNeeded(sessionId, freshSession, turnUsageStats)) {
+      checkPendingRestartOnIdle();
       return;
+    }
+    if (!turnHadError && flushQueuedMessages(sessionId)) {
+      return;
+    }
+    if (turnHadError && getQueuedMessageCount(sessionId) > 0) {
+      const pausedEvt = statusEvent('Queued follow-ups paused because the last turn ended with an error. Resolve the error or compact manually, then resend/continue.');
+      appendEvent(sessionId, pausedEvt);
+      broadcast(sessionId, { type: 'event', event: pausedEvt });
     }
     // Notify any waiters (e.g. workflow engine's createAndRun)
     const waiters = completionWaiters.get(sessionId);
@@ -1166,7 +1205,6 @@ export function sendMessage(sessionId, text, images, options = {}) {
     broadcastGlobal({ type: 'session', session: buildSessionPayload(freshSession, 'idle') });
     // Trigger async sidebar summary (non-blocking, does not affect session flow)
     triggerSummary({ id: sessionId, folder: freshSession.folder, name: freshSession.name || '' });
-    scheduleAutoCompactIfNeeded(sessionId, freshSession, turnUsageStats);
     // Check if a pending restart is waiting for all sessions to be idle
     checkPendingRestartOnIdle();
 
@@ -1344,12 +1382,20 @@ export async function compactSession(sessionId, options = {}) {
   // Transfer listeners from old session to new session
   const oldLive = liveSessions.get(sessionId);
   const listeners = oldLive ? new Set(oldLive.listeners) : new Set();
+  const queuedFollowUps = Array.isArray(oldLive?.followUpQueue) ? oldLive.followUpQueue.slice() : [];
+  if (oldLive && queuedFollowUps.length > 0) {
+    oldLive.followUpQueue = [];
+  }
 
   // Set up new session in liveSessions
   let newLive = liveSessions.get(newSession.id);
   if (!newLive) {
     newLive = createLiveSessionState();
     liveSessions.set(newSession.id, newLive);
+  }
+  if (queuedFollowUps.length > 0) {
+    newLive.followUpQueue = [...queuedFollowUps, ...(Array.isArray(newLive.followUpQueue) ? newLive.followUpQueue : [])];
+    console.log(`[session-mgr] Transferred ${queuedFollowUps.length} queued follow-up(s) to compact continuation ${newSession.id.slice(0,8)}`);
   }
   for (const ws of listeners) {
     newLive.listeners.add(ws);

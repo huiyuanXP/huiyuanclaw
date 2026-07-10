@@ -849,6 +849,28 @@ body {
   word-wrap: break-word;
   white-space: pre-wrap;
 }
+.assistant-timestamp {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin-bottom: 8px;
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-theme="dark"] .assistant-timestamp {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--border-strong) 80%, transparent);
+}
 .msg-assistant .message-toolbar {
   justify-content: flex-start;
 }
@@ -1055,6 +1077,9 @@ body {
   color: var(--text-muted);
   margin: 8px 0;
   animation: fadeIn 0.1s ease;
+}
+.msg-system-error {
+  color: var(--error);
 }
 
 /* Usage tokens */

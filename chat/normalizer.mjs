@@ -37,8 +37,8 @@ export function reasoningEvent(content) {
   return createEvent('reasoning', { role: 'assistant', content });
 }
 
-export function statusEvent(content) {
-  return createEvent('status', { role: 'system', content });
+export function statusEvent(content, extra = {}) {
+  return createEvent('status', { role: 'system', content, ...extra });
 }
 
 export function usageEvent(inputTokens, outputTokens, cacheCreationTokens = 0, cacheReadTokens = 0, extra = {}) {
