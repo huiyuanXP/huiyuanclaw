@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'url';
 import {
   messageEvent, toolUseEvent, toolResultEvent,
   fileChangeEvent, reasoningEvent, statusEvent, usageEvent,
@@ -281,12 +282,22 @@ const CODEX_AGENT_MAX_THREADS = parsePositiveIntEnv('REMOTELAB_CODEX_AGENT_MAX_T
 const CODEX_WEB_SEARCH = process.env.REMOTELAB_CODEX_WEB_SEARCH || 'live';
 const CODEX_THINKING_EFFORT = process.env.REMOTELAB_CODEX_THINKING_EFFORT || 'high';
 
+const MCP_SERVER_PATH = fileURLToPath(new URL('../../mcp-server.mjs', import.meta.url));
+
+function pushRemoteLabMcpOverrides(args) {
+  args.push('-c', 'mcp_servers.remotelab.command="node"');
+  args.push('-c', `mcp_servers.remotelab.args=[${JSON.stringify(MCP_SERVER_PATH)}]`);
+  args.push('-c', 'mcp_servers.remotelab.env_vars=["REMOTELAB_SESSION_ID","CHAT_PORT"]');
+  args.push('-c', 'mcp_servers.remotelab.tool_timeout_sec=660');
+}
+
 function pushCodexConfigOverrides(args) {
   args.push('-c', `model_context_window=${CODEX_MODEL_CONTEXT_WINDOW}`);
   args.push('-c', `model_auto_compact_token_limit=${CODEX_AUTO_COMPACT_TRIGGER_TOKENS}`);
   args.push('-c', `web_search="${CODEX_WEB_SEARCH}"`);
   args.push('-c', 'features.multi_agent=true');
   args.push('-c', `agents.max_threads=${CODEX_AGENT_MAX_THREADS}`);
+  pushRemoteLabMcpOverrides(args);
 }
 
 /**

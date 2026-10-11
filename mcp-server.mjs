@@ -505,7 +505,8 @@ async function executeTool(name, args) {
 
       if (!wait) {
         // Async: start background watcher, return immediately
-        watchSession(args.session_id, eventCountBefore, sessionName, effectiveReportTo);
+        // chat-server delivers report_to server-side; the watcher only emits the MCP notification
+        watchSession(args.session_id, eventCountBefore, sessionName, null);
         return { content: [{ type: 'text', text: `Message dispatched to session "${sessionName || args.session_id.slice(0, 8)}". You will receive a notification when it completes.` }] };
       }
 
