@@ -1,6 +1,7 @@
 import { readdir, readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { join } from 'path';
+import { getCodexProfile } from './codex-profile.mjs';
 
 const CLAUDE_MODELS = [
   { id: 'sonnet', label: 'Sonnet 4.6' },
@@ -135,15 +136,30 @@ function formatClaudeModelLabel(modelId) {
   return normalized;
 }
 
-async function getCodexModels() {
-  if (codexModelsCache) {
-    return codexModelsCache;
-  }
+const CODEX_MODELS_TTL_MS = 10 * 60 * 1000;
+const CODEX_FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
 
+function codexModelsPayload(models, defaultModel) {
+  const effortLevels = [...new Set(models.flatMap((model) => model.effortLevels || []))];
+  return {
+    models,
+    effortLevels: effortLevels.length ? effortLevels : CODEX_FALLBACK_EFFORTS,
+    defaultModel: defaultModel || null,
+    reasoning: {
+      kind: 'enum',
+      label: 'Thinking',
+      levels: effortLevels.length ? effortLevels : CODEX_FALLBACK_EFFORTS,
+      default: 'high',
+    },
+  };
+}
+
+// ChatGPT-login mode: Codex keeps its own model list in ~/.codex/models_cache.json.
+async function readCodexModelsCache() {
   try {
     const raw = await readFile(join(homedir(), '.codex', 'models_cache.json'), 'utf-8');
     const data = JSON.parse(raw);
-    const models = (data.models || [])
+    return (data.models || [])
       .filter((model) => model.visibility === 'list')
       .map((model) => ({
         id: model.slug,
@@ -151,32 +167,67 @@ async function getCodexModels() {
         defaultEffort: model.default_reasoning_level || 'high',
         effortLevels: (model.supported_reasoning_levels || []).map((level) => level.effort),
       }));
-    const effortLevels = [...new Set(models.flatMap((model) => model.effortLevels || []))];
-
-    codexModelsCache = {
-      models,
-      effortLevels,
-      defaultModel: null,
-      reasoning: {
-        kind: 'enum',
-        label: 'Thinking',
-        levels: effortLevels,
-        default: 'high',
-      },
-    };
-    return codexModelsCache;
   } catch {
-    codexModelsCache = {
-      models: [],
-      effortLevels: ['low', 'medium', 'high', 'xhigh'],
-      defaultModel: null,
-      reasoning: {
-        kind: 'enum',
-        label: 'Thinking',
-        levels: ['low', 'medium', 'high', 'xhigh'],
-        default: 'high',
-      },
-    };
-    return codexModelsCache;
+    return [];
   }
+}
+
+function codexModelRank(id) {
+  const family = id.startsWith('gpt-') ? 0 : id.startsWith('gemini-') ? 1 : 2;
+  const version = (id.match(/^[a-z]+-v?(\d+(?:\.\d+)*)/) || [null, '0'])[1].split('.').map(Number);
+  return { family, version };
+}
+
+function compareCodexModels(a, b) {
+  const ra = codexModelRank(a.id);
+  const rb = codexModelRank(b.id);
+  if (ra.family !== rb.family) return ra.family - rb.family;
+  for (let i = 0; i < Math.max(ra.version.length, rb.version.length); i++) {
+    const diff = (rb.version[i] || 0) - (ra.version[i] || 0);
+    if (diff) return diff;
+  }
+  return a.id.localeCompare(b.id);
+}
+
+// API mode: list the models served by the active Codex provider (base_url + env_key).
+async function readProviderModels(profile) {
+  if (!profile.baseUrl) return [];
+  const apiKey = process.env[profile.envKey || 'OPENAI_API_KEY'];
+  if (!apiKey) return [];
+  try {
+    const res = await fetch(`${profile.baseUrl.replace(/\/+$/, '')}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.data || [])
+      .map((model) => model.id)
+      // Codex needs model metadata (a model_catalog_json profile) for non-OpenAI families,
+      // so only GPT models are offered here; others stay available through their own profiles.
+      .filter((id) => /^gpt-/.test(id) && !/oss|image|embed|tts|whisper|auto-review/.test(id))
+      .map((id) => ({
+        id,
+        label: id,
+        defaultEffort: 'high',
+        effortLevels: CODEX_FALLBACK_EFFORTS,
+      }))
+      .sort(compareCodexModels);
+  } catch {
+    return [];
+  }
+}
+
+async function getCodexModels() {
+  if (codexModelsCache && Date.now() - codexModelsCache.at < CODEX_MODELS_TTL_MS) {
+    return codexModelsCache.payload;
+  }
+
+  const profile = getCodexProfile();
+  let models = await readCodexModelsCache();
+  if (models.length === 0) models = await readProviderModels(profile);
+  const payload = codexModelsPayload(models, profile.model);
+  // Do not cache an empty result: the provider may only be temporarily unreachable.
+  if (models.length > 0) codexModelsCache = { at: Date.now(), payload };
+  return payload;
 }
