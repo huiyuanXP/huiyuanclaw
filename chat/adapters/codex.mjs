@@ -284,6 +284,12 @@ const CODEX_THINKING_EFFORT = process.env.REMOTELAB_CODEX_THINKING_EFFORT || 'hi
 
 const MCP_SERVER_PATH = fileURLToPath(new URL('../../mcp-server.mjs', import.meta.url));
 
+function codexProfileForModel(model) {
+  if (/^gemini-/.test(model)) return 'oneapi';
+  if (/^mimo-/.test(model)) return 'mimo';
+  return null;
+}
+
 function pushRemoteLabMcpOverrides(args) {
   args.push('-c', 'mcp_servers.remotelab.command="node"');
   args.push('-c', `mcp_servers.remotelab.args=[${JSON.stringify(MCP_SERVER_PATH)}]`);
@@ -315,6 +321,11 @@ export function buildCodexArgs(prompt, options = {}) {
   }
 
   if (options.model) {
+    // Non-OpenAI families live in their own native Codex profiles (provider + model catalog).
+    const profile = codexProfileForModel(options.model);
+    if (profile) args.push('-p', profile);
+    // The MiMo gateway rejects the web_search tool; keep the profile's web_search = "disabled".
+    if (profile === 'mimo') args.push('-c', 'web_search="disabled"');
     args.push('--model', options.model);
   }
 

@@ -218,6 +218,29 @@ async function readProviderModels(profile) {
   }
 }
 
+// Models declared in the model_catalog_json of the native oneapi/mimo profiles.
+async function readProfileCatalogModels() {
+  const found = [];
+  for (const profile of ['oneapi', 'mimo']) {
+    try {
+      const config = await readFile(join(homedir(), '.codex', `${profile}.config.toml`), 'utf-8');
+      const catalogPath = config.match(/^model_catalog_json\s*=\s*"([^"]+)"/m)?.[1];
+      if (!catalogPath) continue;
+      const catalog = JSON.parse(await readFile(catalogPath, 'utf-8'));
+      for (const model of catalog.models || []) {
+        if (model.visibility !== 'list') continue;
+        found.push({
+          id: model.slug,
+          label: model.display_name || model.slug,
+          defaultEffort: model.default_reasoning_level || 'high',
+          effortLevels: (model.supported_reasoning_levels || []).map((level) => level.effort),
+        });
+      }
+    } catch {}
+  }
+  return found.sort(compareCodexModels);
+}
+
 async function getCodexModels() {
   if (codexModelsCache && Date.now() - codexModelsCache.at < CODEX_MODELS_TTL_MS) {
     return codexModelsCache.payload;
@@ -226,6 +249,10 @@ async function getCodexModels() {
   const profile = getCodexProfile();
   let models = await readCodexModelsCache();
   if (models.length === 0) models = await readProviderModels(profile);
+  const seen = new Set(models.map((model) => model.id));
+  for (const model of await readProfileCatalogModels()) {
+    if (!seen.has(model.id)) models.push(model);
+  }
   const payload = codexModelsPayload(models, profile.model);
   // Do not cache an empty result: the provider may only be temporarily unreachable.
   if (models.length > 0) codexModelsCache = { at: Date.now(), payload };
