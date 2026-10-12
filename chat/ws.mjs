@@ -1,4 +1,7 @@
 import { WebSocketServer } from 'ws';
+import { existsSync, statSync } from 'fs';
+import { homedir } from 'os';
+import { join, resolve } from 'path';
 import { isAuthenticated, parseCookies } from '../lib/auth.mjs';
 import {
   createSession, deleteSession, getSession, listSessions,
@@ -111,7 +114,13 @@ function handleMessage(ws, msg, ctx) {
         wsSend(ws, { type: 'error', message: 'folder is required' });
         return;
       }
-      const session = createSession(msg.folder, msg.tool || DEFAULT_TOOL, msg.name || '');
+      // Same check as POST /api/sessions: a missing cwd later surfaces as a misleading "spawn ... ENOENT".
+      const resolvedFolder = msg.folder.startsWith('~') ? join(homedir(), msg.folder.slice(1)) : resolve(msg.folder);
+      if (!existsSync(resolvedFolder) || !statSync(resolvedFolder).isDirectory()) {
+        wsSend(ws, { type: 'error', message: `Folder does not exist: ${resolvedFolder}` });
+        return;
+      }
+      const session = createSession(resolvedFolder, msg.tool || DEFAULT_TOOL, msg.name || '');
       wsSend(ws, { type: 'session', session });
       break;
     }

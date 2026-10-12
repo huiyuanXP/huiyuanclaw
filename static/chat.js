@@ -1107,6 +1107,7 @@
 
       case "error":
         console.error("WS error:", msg.message);
+        if (msg.message) alert(msg.message);
         break;
     }
   }

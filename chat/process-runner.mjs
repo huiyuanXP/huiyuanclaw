@@ -509,7 +509,10 @@ export function spawnTool(toolId, folder, prompt, onEvent, onExit, options = {})
     proc.on('error', (err) => {
       clearInterval(waitTimer);
       console.error(`${TAG} Process error: ${err.message} (code=${err.code})`);
-      emitErrorStatus(`process error: ${err.message}`);
+      const missingCwd = err.code === 'ENOENT' && !existsSync(resolvedFolder);
+      emitErrorStatus(missingCwd
+        ? `process error: session folder does not exist: ${resolvedFolder}`
+        : `process error: ${err.message}`);
       releaseSlotOnce();
       safeOnExit(1);
     });
