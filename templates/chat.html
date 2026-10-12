@@ -2579,6 +2579,10 @@ body {
                   <label for="automationChatClaudeModel">Claude Model</label>
                   <select id="automationChatClaudeModel"></select>
                 </div>
+                <div class="settings-field span-2">
+                  <label for="automationChatProjectRoot">Project Root</label>
+                  <input type="text" id="automationChatProjectRoot" placeholder="/home/agent/work" autocomplete="off">
+                </div>
                 <div class="settings-field">
                   <label for="automationChatNamingTool">Chat Naming Tool</label>
                   <select id="automationChatNamingTool"></select>
@@ -2742,7 +2746,7 @@ body {
   <div class="modal">
     <h3>New Session</h3>
     <label>Folder</label>
-    <input type="text" id="folderInput" placeholder="/path/to/project" autocomplete="off">
+    <input type="text" id="folderInput" placeholder="project name (created under Project Root) or /absolute/path" autocomplete="off">
     <div class="ac-suggestions" id="folderSuggestions"></div>
     <label>Tool</label>
     <select id="toolSelect"></select>

@@ -253,6 +253,7 @@
   const settingsSaveStatus = document.getElementById("settingsSaveStatus");
   const automationSave = document.getElementById("automationSave");
   const automationChatTool = document.getElementById("automationChatTool");
+  const automationChatProjectRoot = document.getElementById("automationChatProjectRoot");
   const automationChatCodexModelField = document.getElementById("automationChatCodexModelField");
   const automationChatCodexModel = document.getElementById("automationChatCodexModel");
   const automationChatClaudeModelField = document.getElementById("automationChatClaudeModelField");
@@ -2430,6 +2431,7 @@
 
   async function populateSettingsForm() {
     fillAutomationToolSelect(automationChatTool, chatDefaults.defaultTool);
+    automationChatProjectRoot.value = chatDefaults.projectRoot || "";
     fillAutomationToolSelect(automationChatNamingTool, chatDefaults.namingTool || "codex");
     syncChatDefaultModelFields();
     fillAutomationToolSelect(automationWorkflowTool, automationDefaults.workflowTool);
@@ -2542,6 +2544,7 @@
     const patch = {
       chatDefaults: {
         defaultTool: automationChatTool.value || "codex",
+        projectRoot: automationChatProjectRoot.value.trim(),
         codexModel: automationChatCodexModel.value.trim() || "gpt-5.5",
         claudeModel: automationChatClaudeModel.value.trim() || "opus[1m]",
         namingTool: automationChatNamingTool.value || "codex",

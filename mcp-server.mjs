@@ -258,7 +258,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        folder: { type: 'string', description: 'Project folder path. Supports ~ for home directory.' },
+        folder: { type: 'string', description: 'Absolute path (or ~ path) of an existing folder, or a bare project name that is created under the configured Project Root if missing.' },
         tool: { type: 'string', description: 'CLI tool to use (e.g. "claude", "codex").' },
         name: { type: 'string', description: 'Session name/label for easy identification.' },
       },

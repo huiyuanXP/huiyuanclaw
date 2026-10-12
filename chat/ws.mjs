@@ -1,7 +1,4 @@
 import { WebSocketServer } from 'ws';
-import { existsSync, statSync } from 'fs';
-import { homedir } from 'os';
-import { join, resolve } from 'path';
 import { isAuthenticated, parseCookies } from '../lib/auth.mjs';
 import {
   createSession, deleteSession, getSession, listSessions,
@@ -10,6 +7,8 @@ import {
   subscribeGlobal, unsubscribeGlobal, setSessionLabel, archiveSession,
 } from './session-manager.mjs';
 import { markAsRead } from './reports.mjs';
+import { resolveSessionFolder } from './session-folders.mjs';
+import { getChatSettings } from '../lib/runtime-settings.mjs';
 
 /**
  * Attach WebSocket handling to an HTTP server.
@@ -114,13 +113,12 @@ function handleMessage(ws, msg, ctx) {
         wsSend(ws, { type: 'error', message: 'folder is required' });
         return;
       }
-      // Same check as POST /api/sessions: a missing cwd later surfaces as a misleading "spawn ... ENOENT".
-      const resolvedFolder = msg.folder.startsWith('~') ? join(homedir(), msg.folder.slice(1)) : resolve(msg.folder);
-      if (!existsSync(resolvedFolder) || !statSync(resolvedFolder).isDirectory()) {
-        wsSend(ws, { type: 'error', message: `Folder does not exist: ${resolvedFolder}` });
+      const resolved = resolveSessionFolder(msg.folder);
+      if (resolved.error) {
+        wsSend(ws, { type: 'error', message: resolved.error });
         return;
       }
-      const session = createSession(resolvedFolder, msg.tool || DEFAULT_TOOL, msg.name || '');
+      const session = createSession(resolved.folder, msg.tool || getChatSettings().defaultTool || DEFAULT_TOOL, msg.name || '');
       wsSend(ws, { type: 'session', session });
       break;
     }

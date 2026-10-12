@@ -20,6 +20,7 @@ import { reloadSchedule, updateLastRun } from './scheduler.mjs';
 import { getSidebarState, callHaiku } from './summarizer.mjs';
 import { listReports, getReport, getReportHtml, createReport, markAsRead, deleteReport } from './reports.mjs';
 import { getModelsForTool } from './models.mjs';
+import { resolveSessionFolder, getProjectRoot } from './session-folders.mjs';
 import { initTaskManager, createTask, getTask, listTasks, updateTask, deleteTask } from './task-manager.mjs';
 import { getTtsStatus, synthesizeSpeech } from './tts.mjs';
 import { readBody } from '../lib/utils.mjs';
@@ -787,15 +788,14 @@ export async function handleRequest(req, res) {
         res.end(JSON.stringify({ error: 'folder is required' }));
         return;
       }
-      const resolvedFolder = folder.startsWith('~')
-        ? join(homedir(), folder.slice(1))
-        : resolve(folder);
-      if (!existsSync(resolvedFolder) || !statSync(resolvedFolder).isDirectory()) {
-        console.warn(`[router] 400 POST /api/sessions folder not found: ${resolvedFolder}`);
+      const resolved = resolveSessionFolder(folder);
+      if (resolved.error) {
+        console.warn(`[router] 400 POST /api/sessions ${resolved.error}`);
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Folder does not exist' }));
+        res.end(JSON.stringify({ error: resolved.error }));
         return;
       }
+      const resolvedFolder = resolved.folder;
       const session = createSession(resolvedFolder, tool || DEFAULT_TOOL, name || '');
       res.writeHead(201, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ session }));
@@ -1632,7 +1632,9 @@ export async function handleRequest(req, res) {
     const query = parsedUrl.query.q || '';
     const suggestions = [];
     try {
-      const resolvedQuery = query.startsWith('~') ? join(homedir(), query.slice(1)) : query;
+      const resolvedQuery = query.startsWith('~')
+        ? join(homedir(), query.slice(1))
+        : query.startsWith('/') ? query : join(getProjectRoot(), query || '.') + (query ? '' : '/');
       const parentDir = dirname(resolvedQuery);
       const prefix = basename(resolvedQuery);
       if (existsSync(parentDir) && statSync(parentDir).isDirectory()) {
