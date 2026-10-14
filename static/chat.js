@@ -1,5 +1,25 @@
 (function () {
   "use strict";
+
+  function renderMarkdown(content) {
+    const template = document.createElement("template");
+    template.innerHTML = marked.parse(content);
+    template.content.querySelectorAll("a[href]").forEach(link => {
+      let url;
+      try {
+        url = new URL(link.getAttribute("href"), window.location.href);
+      } catch {
+        return;
+      }
+      if ((url.protocol === "http:" || url.protocol === "https:") &&
+          url.origin !== window.location.origin) {
+        link.target = "_blank";
+        link.relList.add("noopener", "noreferrer");
+      }
+    });
+    return template.innerHTML;
+  }
+
   // Inject copy buttons into all <pre> blocks inside a container
   function addCopyButtons(container) {
     container.querySelectorAll("pre").forEach(pre => {
@@ -1603,7 +1623,7 @@
       let ttsSegments = [];
       if (evt.content) {
         const contentWrap = document.createElement("div");
-        contentWrap.innerHTML = marked.parse(evt.content);
+        contentWrap.innerHTML = renderMarkdown(evt.content);
         addCopyButtons(contentWrap);
         ttsSegments = decorateReadableContent(contentWrap, messageId);
         div.appendChild(contentWrap);
@@ -2035,7 +2055,7 @@
 
     let planHtml = "";
     if (evt.plan) {
-      planHtml = marked.parse(evt.plan);
+      planHtml = renderMarkdown(evt.plan);
     }
 
     const expandBtn = document.createElement("button");
@@ -4198,7 +4218,7 @@
     }
 
     if (fileType === "markdown") {
-      const renderedHtml = typeof marked !== "undefined" ? marked.parse(content) : esc(content);
+      const renderedHtml = typeof marked !== "undefined" ? renderMarkdown(content) : esc(content);
       filesContent.innerHTML = headerHtml +
         `<div class="files-preview-markdown">${renderedHtml}</div>`;
       // Highlight code blocks within rendered markdown
